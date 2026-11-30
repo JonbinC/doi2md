@@ -1,6 +1,7 @@
 package client
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -68,16 +69,20 @@ func TestRunOnceRegistersAndReturnsFetchResult(t *testing.T) {
 	defer server.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	var logs []string
 	err := runOnce(
 		wsURL,
 		http.Header{"Authorization": []string{"ApiKey mdt_test"}},
 		"lab-mac",
 		campus.OutletSummary{ASN: "AS786", City: "Nottingham"},
 		nil,
-		func(string, ...any) {},
+		func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
 	)
 	if err == nil {
 		t.Fatal("expected runOnce to return after server closes the websocket")
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "relay_id=relay-1") {
+		t.Fatalf("assigned relay_id was not logged: %q", logs)
 	}
 
 	result := <-resultCh

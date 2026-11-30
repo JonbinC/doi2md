@@ -209,6 +209,11 @@ func runOnce(wsURL string, headers http.Header, label string, outlet campus.Outl
 	}
 
 	logger("Campus Relay is live. The background service will reconnect automatically.")
+	// The gateway assigns an ID per connection and returns it with fetch results.
+	// Logging it here lets a result be traced to the machine that ran it.
+	if relayID, ok := registered["relay_id"].(string); ok && relayID != "" {
+		logger("Campus Relay connection registered: relay_id=%s", relayID)
+	}
 	// A campus relay can be idle for minutes between papers. Keep the WebSocket
 	// active through proxies/CDNs without sending any article or session state.
 	done := make(chan struct{})
