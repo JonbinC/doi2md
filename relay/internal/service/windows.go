@@ -1,7 +1,6 @@
 package service
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +8,27 @@ import (
 )
 
 type windowsManager struct{}
+
+func windowsQuote(value string) string {
+	if value == "" {
+		return `""`
+	}
+	if !strings.ContainsAny(value, " \t\n\"") {
+		return value
+	}
+	return `"` + strings.ReplaceAll(value, `"`, `\"`) + `"`
+}
+
+func buildWindowsTaskRun(binaryPath, logPath string, args ...string) string {
+	effectiveArgs := normalizeServeArgs(args)
+	parts := make([]string, 0, 1+len(effectiveArgs))
+	parts = append(parts, `"`+strings.ReplaceAll(binaryPath, `"`, `\"`)+`"`)
+	for _, arg := range effectiveArgs {
+		parts = append(parts, windowsQuote(arg))
+	}
+	inner := strings.Join(parts, " ") + ` >> "` + strings.ReplaceAll(logPath, `"`, `\"`) + `" 2>&1`
+	return `cmd.exe /d /c "` + inner + `"`
+}
 
 func (windowsManager) Install(binaryPath string, args ...string) error {
 	logPath, err := LogPath()
@@ -19,20 +39,8 @@ func (windowsManager) Install(binaryPath string, args ...string) error {
 		return err
 	}
 	taskName := "MdteroCampusRelay"
-	quotedBinary := `"` + binaryPath + `" serve`
-	if len(args) > 0 {
-		quotedBinary = `"` + binaryPath + `" serve ` + strings.Join(args, " ")
-	}
-	command := fmt.Sprintf(
-		`schtasks /Create /F /SC ONLOGON /RL LIMITED /TN "%s" /TR "%s >> \"%s\" 2>&1"`,
-		taskName,
-		quotedBinary,
-		logPath,
-	)
-	cmd := exec.Command("cmd", "/C", command)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
+	taskRun := buildWindowsTaskRun(binaryPath, logPath, args...)
+	if err := runCommand("schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", taskName, "/TR", taskRun); err != nil {
 		return err
 	}
 	return runCommand("schtasks", "/Run", "/TN", taskName)

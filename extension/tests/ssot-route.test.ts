@@ -513,4 +513,38 @@ describe("ssot-route", () => {
     });
     expect(result).toEqual({ success: true, taskId: "task-campus", task });
   });
+
+  it("forwards sourceUrl from HTML capture action into raw upload", async () => {
+    const rawArtifact = new Blob(["<html><body>ok</body></html>"], { type: "text/html" });
+    executeAction.mockResolvedValue({
+      success: true,
+      rawArtifact,
+      filename: "paper.html",
+      sourceDoi: "10.1002/demo",
+      sourceUrl: "https://onlinelibrary.wiley.com/doi/full/10.1002/demo",
+      artifactKind: "html",
+    });
+    const task = { task_id: "task-url", status: "queued" };
+    const parseClient = {
+      createParseTask: vi.fn(),
+      createRawUploadTask: vi.fn().mockResolvedValue(task),
+    };
+
+    const { executeSsotActionSequence } = await import("../src/lib/ssot-route");
+    const result = await executeSsotActionSequence(parseClient, buildRoutePlan(), {
+      input: "10.1002/demo",
+      tabId: 12,
+      tabUrl: "https://onlinelibrary.wiley.com/doi/full/10.1002/demo",
+    });
+
+    expect(parseClient.createRawUploadTask).toHaveBeenCalledWith({
+      rawFile: rawArtifact,
+      filename: "paper.html",
+      sourceDoi: "10.1002/demo",
+      sourceInput: "10.1002/demo",
+      sourceUrl: "https://onlinelibrary.wiley.com/doi/full/10.1002/demo",
+      artifactKind: "html",
+    });
+    expect(result).toEqual({ success: true, taskId: "task-url", task });
+  });
 });

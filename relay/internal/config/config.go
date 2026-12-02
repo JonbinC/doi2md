@@ -1,8 +1,10 @@
 package config
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +28,20 @@ type Config struct {
 	APIKey       string `json:"api_key"`
 	APIBaseURL   string `json:"api_base_url"`
 	Label        string `json:"label,omitempty"`
+	RelayID      string `json:"relay_id,omitempty"`
 	LocalBrowser string `json:"local_browser,omitempty"`
+}
+
+// NewRelayID returns a random UUIDv4 hex string used to identify a relay
+// installation across WebSocket reconnects.
+func NewRelayID() (string, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	buf[6] = (buf[6] & 0x0f) | 0x40
+	buf[8] = (buf[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", buf[0:4], buf[4:6], buf[6:8], buf[8:10], buf[10:16]), nil
 }
 
 func Dir() (string, error) {
@@ -89,6 +104,14 @@ func Load() (Config, error) {
 		cfg.APIBaseURL = strings.TrimRight(strings.TrimSpace(file.APIBaseURL), "/")
 	}
 	cfg.Label = strings.TrimSpace(file.Label)
+	cfg.RelayID = strings.TrimSpace(file.RelayID)
+	if cfg.RelayID == "" {
+		if id, idErr := NewRelayID(); idErr == nil {
+			cfg.RelayID = id
+			file.RelayID = id
+			_ = writeConfigFile(path, file)
+		}
+	}
 	if mode := strings.TrimSpace(os.Getenv(EnvLocalBrowser)); mode != "" {
 		cfg.LocalBrowser = NormalizeLocalBrowser(mode)
 	} else if mode := strings.TrimSpace(file.LocalBrowser); mode != "" {
@@ -97,6 +120,52 @@ func Load() (Config, error) {
 		cfg.LocalBrowser = LocalBrowserAuto
 	}
 	return cfg, nil
+}
+
+// EnsureRelayID guarantees cfg.RelayID is populated and persists it to the
+// config file when missing without overwriting existing file fields with
+// environment-only overrides.
+func EnsureRelayID(cfg *Config) (string, error) {
+	if cfg != nil && strings.TrimSpace(cfg.RelayID) != "" {
+		return strings.TrimSpace(cfg.RelayID), nil
+	}
+	id, err := NewRelayID()
+	if err != nil {
+		return "", err
+	}
+	if cfg != nil {
+		cfg.RelayID = id
+	}
+	path, err := Path()
+	if err != nil {
+		return id, err
+	}
+	var fileCfg Config
+	if raw, readErr := os.ReadFile(path); readErr == nil {
+		_ = json.Unmarshal(raw, &fileCfg)
+	}
+	if strings.TrimSpace(fileCfg.RelayID) != "" {
+		if cfg != nil {
+			cfg.RelayID = strings.TrimSpace(fileCfg.RelayID)
+		}
+		return strings.TrimSpace(fileCfg.RelayID), nil
+	}
+	fileCfg.RelayID = id
+	if err := writeConfigFile(path, fileCfg); err != nil {
+		return id, err
+	}
+	return id, nil
+}
+
+func writeConfigFile(path string, cfg Config) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	payload, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(payload, '\n'), 0o600)
 }
 
 func NormalizeLocalBrowser(value string) string {
@@ -111,23 +180,19 @@ func NormalizeLocalBrowser(value string) string {
 }
 
 func Save(cfg Config) error {
-	dir, err := Dir()
+	path, err := Path()
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	cfg.LocalBrowser = NormalizeLocalBrowser(cfg.LocalBrowser)
-	payload, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
+	if strings.TrimSpace(cfg.RelayID) == "" {
+		id, idErr := NewRelayID()
+		if idErr != nil {
+			return idErr
+		}
+		cfg.RelayID = id
 	}
-	path := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(path, append(payload, '\n'), 0o600); err != nil {
-		return err
-	}
-	return nil
+	return writeConfigFile(path, cfg)
 }
 
 func ApplyLocalBrowserEnv(cfg Config) {

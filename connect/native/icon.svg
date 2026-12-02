@@ -1,1 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="132" fill="#925739"/><path fill="#fdfcfb" d="M104 130h82l74 174 72-174h78v22h-25v208h25v22H302v-22h29V180l-84 202h-18l-85-202v180h29v22h-69v-22h23V152h-23z"/></svg>
+<svg width="512" height="512" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="mdtero-brand-bg" x1="28" y1="20" x2="228" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#B05B33"/>
+      <stop offset="0.52" stop-color="#9A4D2A"/>
+      <stop offset="1" stop-color="#6D3920"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#mdtero-brand-bg)"/>
+  <rect x="23" y="23" width="210" height="210" rx="49" stroke="#FDFCFB" stroke-opacity="0.22" stroke-width="3"/>
+  <path d="M64 170V64H91L128 124L165 64H192V170H166V107L135 156H121L90 107V170H64Z" fill="#FDFCFB"/>
+  <rect x="64" y="184" width="128" height="10" rx="5" fill="#F3CFB3" fill-opacity="0.92"/>
+</svg>

@@ -291,12 +291,14 @@ async function executeCaptureCurrentTabHtml(context: ActionContext): Promise<Act
       };
     }
 
+    const sourceUrl = capture.sourceUrl || inferHttpUrl(context.tabUrl) || inferHttpUrl(context.input);
     return {
       success: true,
       rawArtifact: new Blob([capture.html], { type: "text/html" }),
       filename: capture.payloadName || "paper.html",
       artifactKind: "html",
       sourceDoi: inferSourceDoi(context.input),
+      ...(sourceUrl ? { sourceUrl } : {}),
     };
   } catch (error) {
     return { success: false, error: String(error) };
@@ -420,12 +422,14 @@ async function executeFetchOaRepository(
     }
 
     const html = await response.text();
+    const sourceUrl = response.url || oaUrl;
     return {
       success: true,
       rawArtifact: new Blob([html], { type: "text/html" }),
       filename: "paper.html",
       artifactKind: "html",
       sourceDoi: inferSourceDoi(context.input),
+      ...(sourceUrl ? { sourceUrl } : {}),
     };
   } catch (error) {
     return { success: false, error: String(error) };
@@ -464,12 +468,14 @@ async function executeFetchBrowserSource(
       });
       const html = response?.html;
       if (response?.ok && html?.ok && html.payloadText) {
+        const sourceUrl = html.sourceUrl || inferHttpUrl(context.tabUrl) || inferHttpUrl(context.input);
         return {
           success: true,
           rawArtifact: new Blob([html.payloadText], { type: "text/html" }),
           filename: html.payloadName || "paper.html",
           artifactKind: "html",
           sourceDoi: inferSourceDoi(context.input),
+          ...(sourceUrl ? { sourceUrl } : {}),
         };
       }
     } catch {
@@ -484,6 +490,11 @@ async function executeFetchBrowserSource(
 function inferSourceDoi(input: string): string | undefined {
   const trimmed = String(input || "").trim();
   return /^10\.\S+/i.test(trimmed) ? trimmed : undefined;
+}
+
+function inferHttpUrl(value?: string): string | undefined {
+  const trimmed = String(value || "").trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : undefined;
 }
 
 function inferElsevierIdentifier(input: string): { kind: "doi" | "pii"; value: string } | undefined {

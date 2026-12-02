@@ -106,12 +106,21 @@ def _default_browser_executable() -> str:
     when the operator has installed it with ``playwright install chromium``.
     """
     if sys.platform == "darwin":
-        mac_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-        if Path(mac_path).exists():
-            return mac_path
+        for mac_path in (
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ):
+            if Path(mac_path).exists():
+                return mac_path
+    if sys.platform == "win32":
+        for candidate_path in _windows_browser_candidates():
+            if candidate_path.exists():
+                return str(candidate_path)
     candidates = (
         "google-chrome",
         "google-chrome-stable",
+        "microsoft-edge",
         "chromium",
         "chromium-browser",
         "chrome",
@@ -124,6 +133,25 @@ def _default_browser_executable() -> str:
     return ""
 
 
+def _windows_browser_candidates() -> list[Path]:
+    bases = [
+        os.environ.get("ProgramFiles") or os.environ.get("PROGRAMFILES") or r"C:\Program Files",
+        os.environ.get("ProgramFiles(x86)") or os.environ.get("PROGRAMFILES(X86)") or r"C:\Program Files (x86)",
+        os.environ.get("LOCALAPPDATA") or os.environ.get("LocalAppData") or "",
+    ]
+    relatives = (
+        Path("Google") / "Chrome" / "Application" / "chrome.exe",
+        Path("Microsoft") / "Edge" / "Application" / "msedge.exe",
+    )
+    candidates: list[Path] = []
+    for base in bases:
+        if not base:
+            continue
+        for rel in relatives:
+            candidates.append(Path(base) / rel)
+    return candidates
+
+
 CHROME_EXECUTABLE = os.environ.get("MDTERO_BROWSER_EXECUTABLE", "").strip() or _default_browser_executable()
 _headless_override = os.environ.get("MDTERO_BROWSER_HEADLESS")
 if _headless_override is None:
@@ -134,6 +162,7 @@ if _headless_override is None:
 else:
     HEADLESS = _headless_override.strip().lower() in {"1", "true", "yes"}
 MAX_ARTIFACT_BYTES = 30 * 1024 * 1024
+MAX_HTML_BYTES = 24 * 1024 * 1024
 
 CHALLENGE_MARKERS = (
     "just a moment", "verify you are human", "checking if the site connection is secure",
@@ -166,9 +195,44 @@ def allowed_url(value: str) -> bool:
     return relay_url_allowed(value)
 
 
+_NON_TEXT_BLOCK_RE = re.compile(
+    r"<(?:head|script|style|noscript|svg)\b[^>]*>.*?</(?:head|script|style|noscript|svg)>|<!--.*?-->",
+    re.IGNORECASE | re.DOTALL,
+)
+_TAG_RE = re.compile(r"<[^>]+>")
+_WHITESPACE_RE = re.compile(r"\s+")
+_BODY_MARKERS = (
+    "<article",
+    "article-body",
+    "article__body",
+    "c-article-body",
+    "c-article-section",
+    "hlfld-fulltext",
+    "fulltext-view",
+    "ltx_document",
+    "article-section__content",
+)
+
+
+def _visible_article_text(html: str) -> str:
+    stripped = _NON_TEXT_BLOCK_RE.sub(" ", html)
+    stripped = _TAG_RE.sub(" ", stripped)
+    return _WHITESPACE_RE.sub(" ", unescape(stripped)).strip()
+
+
 def text_looks_like_article(html: str) -> bool:
     lowered = html.lower()
-    return len(html) > 4_000 and any(marker in lowered for marker in ("citation_title", "<article", "article-body", "article__body", "fulltext"))
+    has_body_marker = any(marker in lowered for marker in _BODY_MARKERS) or (
+        "fulltext" in lowered and lowered.count("<p") >= 3
+    )
+    if not has_body_marker:
+        return False
+    visible_len = len(_visible_article_text(html))
+    if visible_len < 1_500:
+        return False
+    if visible_len < 3_500 and any(marker in lowered for marker in LOGIN_MARKERS):
+        return False
+    return True
 
 
 def classify_shell(html: str) -> Optional[str]:
@@ -324,6 +388,7 @@ class BrowserWorker:
             page.set_default_timeout(min(timeout_seconds, 90) * 1000)
             response = page.goto(url, wait_until="domcontentloaded", timeout=min(timeout_seconds, 90) * 1000)
             self._wait_for_access(page, deadline)
+            self._wait_for_article_hydration(page, deadline, recipe=recipe)
             final_url = page.url
             if not allowed_url(final_url):
                 raise WorkerFailure("browser_final_url_not_allowed", "Browser ended outside the approved publisher domains.")
@@ -485,6 +550,60 @@ class BrowserWorker:
             raise WorkerFailure(last_shell, "Institution login is required in the Mdtero Access browser profile.")
         raise WorkerFailure(last_shell or "browser_challenge_required", "Publisher challenge was not completed in the authorized browser profile.")
 
+    def _wait_for_article_hydration(self, page, deadline: float, *, recipe: str = "article_fulltext") -> None:
+        """Wait briefly after domcontentloaded for SPA article bodies to hydrate."""
+        hydration_deadline = min(deadline, time.monotonic() + 4.0)
+        previous_len: Optional[int] = None
+        stable_polls = 0
+        while time.monotonic() < hydration_deadline:
+            try:
+                probe = page.evaluate(
+                    """(recipe) => {
+                        const body = document.querySelector(
+                            'article, main, .c-article-body, .article__body, .article-body, .hlFld-Fulltext, .fulltext-view, .ltx_document, .xpl-document-body, #body'
+                        );
+                        const bodyTextLen = ((body || document.body)?.innerText || '').trim().length;
+                        const hasPdf = Boolean(
+                            document.querySelector('embed[type="application/pdf"], iframe#pdf-iframe, meta[name="citation_pdf_url"], a[href*="/pdf"], a[href*=".pdf"]')
+                        );
+                        return {
+                            readyState: document.readyState || '',
+                            bodyTextLen,
+                            hasPdf,
+                        };
+                    }""",
+                    recipe,
+                )
+            except PlaywrightError:
+                time.sleep(0.2)
+                continue
+            except Exception as exc:
+                if "execution context was destroyed" in str(exc).lower():
+                    time.sleep(0.2)
+                    continue
+                raise
+            if isinstance(probe, dict):
+                body_len = int(probe.get("bodyTextLen") or 0)
+                has_pdf = bool(probe.get("hasPdf"))
+                ready_state = str(probe.get("readyState") or "").lower()
+                if recipe == "article_pdf" and has_pdf:
+                    return
+                if body_len >= 1_500:
+                    return
+                if ready_state == "complete":
+                    if previous_len is not None and body_len == previous_len:
+                        stable_polls += 1
+                        if stable_polls >= 2:
+                            return
+                    else:
+                        stable_polls = 0
+                previous_len = body_len
+            wait_fn = getattr(page, "wait_for_timeout", None)
+            if callable(wait_fn):
+                wait_fn(250)
+            else:
+                time.sleep(0.25)
+
     @staticmethod
     def _bring_page_to_front(page) -> None:
         """Request attention for the user-owned tab; failure is non-fatal."""
@@ -496,45 +615,191 @@ class BrowserWorker:
     @staticmethod
     def _sanitized_article_html(page) -> str:
         """Return static article HTML without executable or session material."""
-        result = page.evaluate(
-            """() => {
+        script = """() => {
+                const MAX_HTML_BYTES = __MAX_HTML_BYTES__;
+                const MAX_FIGURE_EDGE_PX = 1800;
+                const PNG_TO_JPEG_THRESHOLD = 400000;
+                const MAX_FIGURE_BYTES = Math.floor(1.2 * 1024 * 1024);
+                const MAX_TOTAL_FIGURE_BYTES = 8 * 1024 * 1024;
                 const root = document.documentElement.cloneNode(true);
-                root.querySelectorAll('script,noscript,style,link,base,iframe,frame,object,embed,form,button,input,textarea,select,option').forEach((node) => node.remove());
-                const safeMetaNames = new Set(['citation_title', 'citation_doi', 'citation_author', 'citation_journal_title', 'citation_publication_date', 'dc.title', 'dc.identifier', 'prism.doi']);
+                const liveImages = Array.from(document.documentElement.querySelectorAll('img'));
+                const cloneImages = Array.from(root.querySelectorAll('img'));
+                const imageMap = new WeakMap();
+                const mapCount = Math.min(liveImages.length, cloneImages.length);
+                for (let i = 0; i < mapCount; i += 1) {
+                    imageMap.set(cloneImages[i], liveImages[i]);
+                }
+                const preservedScriptTypes = /^(?:math\\/tex|application\\/ld\\+json)(?:$|;)/i;
+                root.querySelectorAll('script').forEach((node) => {
+                    const mediaType = (node.getAttribute('type') || '').trim();
+                    if (preservedScriptTypes.test(mediaType)) {
+                        node.removeAttribute('src');
+                        return;
+                    }
+                    node.remove();
+                });
+                root.querySelectorAll('noscript,style,link,base,iframe,frame,object,embed,form,button,input,textarea,select,option').forEach((node) => node.remove());
+                const safeMetaNames = new Set([
+                    'citation_title', 'citation_doi', 'citation_author', 'citation_journal_title',
+                    'citation_publication_date', 'citation_abstract', 'citation_reference',
+                    'dc.title', 'dc.identifier', 'dc.creator', 'dc.date',
+                    'prism.doi', 'prism.publicationname',
+                    'og:title', 'og:site_name', 'description'
+                ]);
                 root.querySelectorAll('meta').forEach((node) => {
                     const name = (node.getAttribute('name') || node.getAttribute('property') || '').toLowerCase();
                     if (!safeMetaNames.has(name)) node.remove();
                 });
+                for (const img of root.querySelectorAll('img[data-src], img[data-original], source[data-src]')) {
+                    const currentSrc = (img.getAttribute('src') || '').trim();
+                    const isPlaceholder = !currentSrc || currentSrc === 'about:blank' || (currentSrc.toLowerCase().startsWith('data:image/gif') && currentSrc.length < 512);
+                    if (isPlaceholder) {
+                        const lazySrc = (img.getAttribute('data-src') || img.getAttribute('data-original') || '').trim();
+                        if (lazySrc) img.setAttribute('src', lazySrc);
+                    }
+                }
                 const sensitiveName = /(?:token|auth|cookie|session|nonce|csrf|xsrf)/i;
-                const urlName = /^(?:src|href|xlink:href|poster|action|data-src|data-href)$/i;
+                const sensitiveQueryParam = /^(?:token|auth|sid|session|ticket|key|sig|csrf|xsrf|__cf_chl_tk|apikey|insttoken)$/i;
+                const urlName = /^(?:src|href|xlink:href|poster|action|data-src|data-href|data-original)$/i;
+                const srcsetName = /^(?:srcset|data-srcset)$/i;
+                const allowedDataImageRe = /^data:image\\/(?:png|jpeg|jpg|webp|gif|svg\\+xml);base64,[A-Za-z0-9+/=\\s]{4,}$/i;
+                const isTinyDataImage = (value) => /^data:image\\/gif;base64,/i.test(value) && value.length < 512;
+                const sanitizeUrl = (rawValue, allowHashOnly, allowDataImage = false) => {
+                    const raw = String(rawValue || '').trim();
+                    if (!raw) return null;
+                    if (allowHashOnly && raw.startsWith('#')) return raw;
+                    if (/^(?:javascript|vbscript):/i.test(raw)) return null;
+                    if (/^data:/i.test(raw)) {
+                        if (!allowDataImage) return null;
+                        if (isTinyDataImage(raw)) return null;
+                        return allowedDataImageRe.test(raw) ? raw : null;
+                    }
+                    try {
+                        const parsed = new URL(raw, document.baseURI);
+                        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+                        for (const paramKey of [...parsed.searchParams.keys()]) {
+                            if (sensitiveQueryParam.test(paramKey)) {
+                                parsed.searchParams.delete(paramKey);
+                            }
+                        }
+                        return parsed.href;
+                    } catch (_) {
+                        return null;
+                    }
+                };
                 for (const element of root.querySelectorAll('*')) {
+                    const tagLower = element.tagName.toLowerCase();
                     for (const attribute of [...element.attributes]) {
                         const name = attribute.name;
-                        if (/^on/i.test(name) || name.toLowerCase() === 'style' || sensitiveName.test(name)) {
+                        const attrLower = name.toLowerCase();
+                        if (/^on/i.test(name) || attrLower === 'style' || sensitiveName.test(name)) {
                             element.removeAttribute(name);
                             continue;
                         }
-                        if (/^(?:srcset|data-srcset)$/i.test(name)) {
-                            element.removeAttribute(name);
+                        if (srcsetName.test(name)) {
+                            const cleanedCandidates = attribute.value
+                                .split(',')
+                                .map((part) => part.trim())
+                                .filter(Boolean)
+                                .map((part) => {
+                                    const pieces = part.split(/\\s+/);
+                                    const cleaned = sanitizeUrl(pieces[0], false, true);
+                                    if (!cleaned) return null;
+                                    return pieces.length > 1 ? cleaned + ' ' + pieces.slice(1).join(' ') : cleaned;
+                                })
+                                .filter(Boolean);
+                            if (cleanedCandidates.length > 0) {
+                                element.setAttribute(name, cleanedCandidates.join(', '));
+                            } else {
+                                element.removeAttribute(name);
+                            }
                             continue;
                         }
                         if (urlName.test(name)) {
-                            try {
-                                const parsed = new URL(attribute.value, document.baseURI);
-                                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-                                    parsed.search = '';
-                                    parsed.hash = '';
-                                    element.setAttribute(name, parsed.href);
-                                }
-                            } catch (_) {
+                            const allowDataImage =
+                                (attrLower !== 'href' && attrLower !== 'action' && attrLower !== 'data-href') ||
+                                (tagLower === 'image' && attrLower === 'xlink:href');
+                            const cleaned = sanitizeUrl(attribute.value, attrLower === 'href', allowDataImage);
+                            if (cleaned) {
+                                element.setAttribute(name, cleaned);
+                            } else {
                                 element.removeAttribute(name);
                             }
                         }
                     }
                 }
+                const measureUtf8Bytes = (text) => {
+                    if (typeof TextEncoder !== 'undefined') {
+                        return new TextEncoder().encode(text).length;
+                    }
+                    return text.length;
+                };
+                let estimatedHtmlBytes = measureUtf8Bytes('<!doctype html>\\n' + root.outerHTML);
+                let totalInlinedBytes = 0;
+                const articleFigureSelector = [
+                    'figure img',
+                    '.figure img',
+                    '.figureView img',
+                    '.html-fig-wrap img',
+                    'article img',
+                    'main img',
+                    '.c-article-body img',
+                    '.article__body img',
+                    '.hlFld-Fulltext img'
+                ].join(', ');
+                for (const clonedImg of root.querySelectorAll(articleFigureSelector)) {
+                    const liveImg = imageMap.get(clonedImg);
+                    if (!liveImg) continue;
+                    const clonedSrc = (clonedImg.getAttribute('src') || '').trim();
+                    const clonedSrcLower = clonedSrc.toLowerCase();
+                    const liveSrcLower = (liveImg.currentSrc || liveImg.getAttribute('src') || '').trim().toLowerCase();
+                    if (
+                        !clonedSrcLower ||
+                        clonedSrcLower.startsWith('data:') ||
+                        clonedSrcLower.startsWith('chrome-extension:') ||
+                        liveSrcLower.startsWith('data:') ||
+                        liveSrcLower.startsWith('chrome-extension:')
+                    ) {
+                        continue;
+                    }
+                    const naturalWidth = Number(liveImg.naturalWidth || 0);
+                    const naturalHeight = Number(liveImg.naturalHeight || 0);
+                    if (!liveImg.complete || naturalWidth < 64 || naturalHeight < 64) {
+                        continue;
+                    }
+                    const maxEdge = Math.max(naturalWidth, naturalHeight);
+                    const scale = maxEdge > MAX_FIGURE_EDGE_PX ? MAX_FIGURE_EDGE_PX / maxEdge : 1;
+                    const targetWidth = Math.max(1, Math.round(naturalWidth * scale));
+                    const targetHeight = Math.max(1, Math.round(naturalHeight * scale));
+                    const canvas = document.createElement('canvas');
+                    const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+                    if (!ctx) break;
+                    canvas.width = targetWidth;
+                    canvas.height = targetHeight;
+                    try {
+                        ctx.drawImage(liveImg, 0, 0, targetWidth, targetHeight);
+                        let dataUrl = canvas.toDataURL('image/png');
+                        if (dataUrl.length > PNG_TO_JPEG_THRESHOLD) {
+                            const jpegUrl = canvas.toDataURL('image/jpeg', 0.88);
+                            if (jpegUrl && jpegUrl.startsWith('data:image/jpeg') && jpegUrl.length < dataUrl.length) {
+                                dataUrl = jpegUrl;
+                            }
+                        }
+                        if (!allowedDataImageRe.test(dataUrl)) continue;
+                        if (dataUrl.length > MAX_FIGURE_BYTES) continue;
+                        if (totalInlinedBytes + dataUrl.length > MAX_TOTAL_FIGURE_BYTES) continue;
+                        const deltaBytes = Math.max(0, dataUrl.length - clonedSrc.length);
+                        if (estimatedHtmlBytes + deltaBytes > MAX_HTML_BYTES) continue;
+                        clonedImg.setAttribute('src', dataUrl);
+                        totalInlinedBytes += dataUrl.length;
+                        estimatedHtmlBytes += deltaBytes;
+                    } catch (_) {
+                        // Cross-origin tainted or unreadable canvas; preserve resolved remote src URL.
+                    }
+                }
                 return '<!doctype html>\\n' + root.outerHTML;
-            }"""
-        )
+            }""".replace("__MAX_HTML_BYTES__", str(MAX_HTML_BYTES))
+        result = page.evaluate(script)
         return str(result or "")
 
     def _article_html_fallback_artifact(self, page, response) -> dict[str, Any]:

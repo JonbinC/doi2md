@@ -290,6 +290,7 @@ describe("createApiClient", () => {
       rawFile: new Blob(["<html></html>"], { type: "text/html" }),
       filename: "paper.html",
       sourceInput: "https://example.org/paper",
+      sourceUrl: "https://example.org/paper",
       artifactKind: "html"
     });
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -304,6 +305,7 @@ describe("createApiClient", () => {
     const fulltextBody = fetchMock.mock.calls[0]?.[1]?.body as FormData;
     expect(fulltextBody.get("paper_file")).toBeTruthy();
     expect(fulltextBody.get("source_input")).toBe("https://example.org/paper");
+    expect(fulltextBody.get("source_url")).toBe("https://example.org/paper");
     expect(fulltextBody.get("artifact_kind")).toBe("html");
   });
 

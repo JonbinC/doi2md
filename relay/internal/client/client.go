@@ -27,11 +27,13 @@ const relayKeepaliveInterval = 20 * time.Second
 // keepalive interval so one slow ping does not tear the socket down.
 const relayWriteTimeout = 45 * time.Second
 const relayReadTimeout = 70 * time.Second
+const maxConcurrentRequests = 8
 
 type Logger func(format string, args ...any)
 
 type Options struct {
 	Label   string
+	RelayID string
 	Logger  Logger
 	Browser *browserfetch.Client
 }
@@ -70,6 +72,15 @@ func Run(cfg config.Config, opts Options) error {
 	if label == "" {
 		label = strings.TrimSpace(cfg.Label)
 	}
+	relayID := strings.TrimSpace(opts.RelayID)
+	if relayID == "" {
+		relayID = strings.TrimSpace(cfg.RelayID)
+	}
+	if relayID == "" {
+		if id, idErr := config.EnsureRelayID(&cfg); idErr == nil {
+			relayID = id
+		}
+	}
 
 	for {
 		wsURL, headers, targetErr := connectionTarget(cfg)
@@ -79,7 +90,7 @@ func Run(cfg config.Config, opts Options) error {
 			time.Sleep(reconnectDelay)
 			continue
 		}
-		if err := runOnce(wsURL, headers, label, outlet.Summary, opts.Browser, logger); err != nil {
+		if err := runOnceWithRelayID(wsURL, headers, label, relayID, outlet.Summary, opts.Browser, logger); err != nil {
 			if isStop(err) {
 				return nil
 			}
@@ -139,6 +150,10 @@ func connectionTarget(cfg config.Config) (string, http.Header, error) {
 }
 
 func runOnce(wsURL string, headers http.Header, label string, outlet campus.OutletSummary, browser *browserfetch.Client, logger Logger) error {
+	return runOnceWithRelayID(wsURL, headers, label, "", outlet, browser, logger)
+}
+
+func runOnceWithRelayID(wsURL string, headers http.Header, label, relayID string, outlet campus.OutletSummary, browser *browserfetch.Client, logger Logger) error {
 	dialer := websocket.Dialer{HandshakeTimeout: 20 * time.Second}
 	conn, _, err := dialer.Dial(wsURL, headers)
 	if err != nil {
@@ -191,6 +206,9 @@ func runOnce(wsURL string, headers http.Header, label string, outlet campus.Outl
 		"outlet":       outlet,
 		"capabilities": capabilities,
 	}
+	if strings.TrimSpace(relayID) != "" {
+		register["relay_id"] = strings.TrimSpace(relayID)
+	}
 	if err := writeJSON(register); err != nil {
 		return err
 	}
@@ -211,8 +229,8 @@ func runOnce(wsURL string, headers http.Header, label string, outlet campus.Outl
 	logger("Campus Relay is live. The background service will reconnect automatically.")
 	// The gateway assigns an ID per connection and returns it with fetch results.
 	// Logging it here lets a result be traced to the machine that ran it.
-	if relayID, ok := registered["relay_id"].(string); ok && relayID != "" {
-		logger("Campus Relay connection registered: relay_id=%s", relayID)
+	if assignedID, ok := registered["relay_id"].(string); ok && assignedID != "" {
+		logger("Campus Relay connection registered: relay_id=%s", assignedID)
 	}
 	// A campus relay can be idle for minutes between papers. Keep the WebSocket
 	// active through proxies/CDNs without sending any article or session state.
@@ -248,25 +266,56 @@ func runOnce(wsURL string, headers http.Header, label string, outlet campus.Outl
 		keepalive.Wait()
 	}()
 
+	sem := make(chan struct{}, maxConcurrentRequests)
+	dispatch := func(msgType string, msg map[string]any) {
+		select {
+		case sem <- struct{}{}:
+			go func() {
+				defer func() { <-sem }()
+				var response map[string]any
+				if msgType == "fetch" {
+					response = handleFetch(msg)
+				} else {
+					response = handleBrowserFetch(msg, browser)
+				}
+				select {
+				case <-done:
+					return
+				default:
+				}
+				if err := writeJSON(response); err != nil {
+					forceReconnect(err)
+				}
+			}()
+		default:
+			resultType := "fetch_result"
+			reasonCode := "relay_busy"
+			if msgType == "browser_fetch" {
+				resultType = "browser_fetch_result"
+				reasonCode = "browser_relay_busy"
+			}
+			_ = writeJSON(map[string]any{
+				"type":        resultType,
+				"request_id":  fmt.Sprint(msg["request_id"]),
+				"error":       "Relay is busy processing concurrent requests.",
+				"reason_code": reasonCode,
+			})
+		}
+	}
+
 	for {
 		var message map[string]any
 		if err := conn.ReadJSON(&message); err != nil {
 			return err
 		}
 		refreshReadDeadline()
-		switch fmt.Sprint(message["type"]) {
+		switch msgType := fmt.Sprint(message["type"]); msgType {
 		case "ping":
-			_ = writeJSON(map[string]string{"type": "pong"})
-		case "fetch":
-			response := handleFetch(message)
-			if err := writeJSON(response); err != nil {
+			if err := writeJSON(map[string]string{"type": "pong"}); err != nil {
 				return err
 			}
-		case "browser_fetch":
-			response := handleBrowserFetch(message, browser)
-			if err := writeJSON(response); err != nil {
-				return err
-			}
+		case "fetch", "browser_fetch":
+			dispatch(msgType, message)
 		}
 	}
 }

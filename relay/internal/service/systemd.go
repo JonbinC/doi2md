@@ -28,10 +28,6 @@ func (systemdManager) Install(binaryPath string, args ...string) error {
 	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
 		return err
 	}
-	command := shellQuote(binaryPath) + " serve"
-	if len(args) > 0 {
-		command += " " + quoteArgs(args)
-	}
 	logPath, err := LogPath()
 	if err != nil {
 		return err
@@ -39,20 +35,7 @@ func (systemdManager) Install(binaryPath string, args ...string) error {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return err
 	}
-	command += " >> " + shellQuote(logPath) + " 2>&1"
-	unit := fmt.Sprintf(`[Unit]
-Description=Mdtero campus relay
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=/bin/sh -lc %s
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-`, systemdQuote(command))
+	unit := buildSystemdUnit(binaryPath, logPath, os.Getenv, args...)
 	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
 		return err
 	}
@@ -60,6 +43,29 @@ WantedBy=default.target
 		return err
 	}
 	return runSystemctl("enable", "--now", LabelName()+".service")
+}
+
+func buildSystemdUnit(binaryPath, logPath string, getenv func(string) string, args ...string) string {
+	command := shellQuote(binaryPath) + " " + quoteArgs(normalizeServeArgs(args)) + " >> " + shellQuote(logPath) + " 2>&1"
+	var envLines strings.Builder
+	for _, key := range []string{"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"} {
+		if val := strings.TrimSpace(getenv(key)); val != "" {
+			envLines.WriteString("Environment=" + systemdQuote(key+"="+val) + "\n")
+		}
+	}
+	return fmt.Sprintf(`[Unit]
+Description=Mdtero campus relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/bin/sh -lc %s
+%sRestart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+`, systemdQuote(command), envLines.String())
 }
 
 func (systemdManager) Uninstall() error {

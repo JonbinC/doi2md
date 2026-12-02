@@ -8,18 +8,9 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
-// src/lib/features.ts
-var NATIVE_MESSAGING_ENABLED;
-var init_features = __esm({
-  "src/lib/features.ts"() {
-    "use strict";
-    NATIVE_MESSAGING_ENABLED = true;
-  }
-});
-
-// src/lib/native-bridge.ts
-var native_bridge_exports = {};
-__export(native_bridge_exports, {
+// src/lib/native-bridge.empty.ts
+var native_bridge_empty_exports = {};
+__export(native_bridge_empty_exports, {
   HOST_BRIDGE_NAME: () => HOST_BRIDGE_NAME,
   completeHostBridgeJob: () => completeHostBridgeJob,
   dequeueHostBridgeJobs: () => dequeueHostBridgeJobs,
@@ -27,58 +18,25 @@ __export(native_bridge_exports, {
   pingHostBridge: () => pingHostBridge,
   sendHostBridgeMessage: () => sendHostBridgeMessage
 });
-function runtimeSendHostMessage(application, message, responseCallback) {
-  const runtime = chrome.runtime;
-  const send = runtime[SEND_HOST_MSG];
-  if (typeof send !== "function") {
-    throw new Error("Host bridge API is unavailable in this browser.");
-  }
-  send(application, message, responseCallback);
-}
 function isHostBridgeAvailable() {
-  return NATIVE_MESSAGING_ENABLED && typeof chrome !== "undefined" && typeof chrome.runtime?.[SEND_HOST_MSG] === "function";
+  return false;
 }
-function sendHostBridgeMessage(message) {
-  if (!isHostBridgeAvailable()) {
-    return Promise.reject(new Error("Host bridge is unavailable in this extension build."));
-  }
-  return new Promise((resolve, reject) => {
-    runtimeSendHostMessage(HOST_BRIDGE_NAME, message, (response) => {
-      const error = chrome.runtime.lastError;
-      if (error) {
-        reject(new Error(error.message || "Host bridge error"));
-        return;
-      }
-      resolve(response || {});
-    });
-  });
+async function sendHostBridgeMessage(_message) {
+  throw new Error("Host bridge is disabled in this build.");
 }
 async function pingHostBridge() {
-  return sendHostBridgeMessage({ type: "ping" });
+  throw new Error("Host bridge is disabled in this build.");
 }
-async function dequeueHostBridgeJobs(limit = 1) {
-  const response = await sendHostBridgeMessage({ type: "dequeue", limit });
-  if (!response.ok) {
-    throw new Error(response.error || "Failed to dequeue host bridge jobs");
-  }
-  return Array.isArray(response.jobs) ? response.jobs : [];
+async function dequeueHostBridgeJobs(_limit = 1) {
+  return [];
 }
-async function completeHostBridgeJob(params) {
-  return sendHostBridgeMessage({
-    type: "complete",
-    job_id: params.jobId,
-    task_id: params.taskId,
-    error: params.error,
-    result: params.result
-  });
+async function completeHostBridgeJob(_params) {
+  throw new Error("Host bridge is disabled in this build.");
 }
-var HOST_BRIDGE_NAME, SEND_HOST_MSG;
-var init_native_bridge = __esm({
-  "src/lib/native-bridge.ts"() {
-    "use strict";
-    init_features();
-    HOST_BRIDGE_NAME = "com.mdtero.cli";
-    SEND_HOST_MSG = "sendNativeMessage";
+var HOST_BRIDGE_NAME;
+var init_native_bridge_empty = __esm({
+  "src/lib/native-bridge.empty.ts"() {
+    HOST_BRIDGE_NAME = "";
   }
 });
 
@@ -167,6 +125,9 @@ function buildFulltextUploadBody(params) {
   }
   if (params.sourceInput) {
     body.set("source_input", params.sourceInput);
+  }
+  if (params.sourceUrl) {
+    body.set("source_url", params.sourceUrl);
   }
   if (params.artifactKind) {
     body.set("artifact_kind", params.artifactKind);
@@ -308,21 +269,18 @@ function createApiClient(getSettings) {
       }, { requireAuth: true }).then((response) => response.json());
     },
     createUploadedParseTask(payload) {
-      const body = new FormData();
       const upload = payload.paperFile ?? payload.xmlFile;
       if (!upload) {
         throw new Error("No file was provided for upload.");
       }
-      body.set("paper_file", upload, payload.filename ?? "paper.fulltext");
-      if (payload.sourceDoi) {
-        body.set("source_doi", payload.sourceDoi);
-      }
-      if (payload.sourceInput) {
-        body.set("source_input", payload.sourceInput);
-      }
-      if (payload.artifactKind) {
-        body.set("artifact_kind", payload.artifactKind);
-      }
+      const body = buildFulltextUploadBody({
+        file: upload,
+        filename: payload.filename ?? "paper.fulltext",
+        sourceDoi: payload.sourceDoi,
+        sourceInput: payload.sourceInput,
+        sourceUrl: payload.sourceUrl,
+        artifactKind: payload.artifactKind
+      });
       return request("/api/v1/tasks/upload", {
         method: "POST",
         body
@@ -334,6 +292,7 @@ function createApiClient(getSettings) {
         filename: payload.filename ?? "paper.fulltext",
         sourceDoi: payload.sourceDoi,
         sourceInput: payload.sourceInput,
+        sourceUrl: payload.sourceUrl,
         artifactKind: payload.artifactKind
       });
       return request("/api/v1/tasks/upload", {
@@ -475,8 +434,8 @@ function shellQuoteRouteInput(value) {
   return `'${normalized.replace(/'/g, `'"'"'`)}'`;
 }
 
-// src/background.ts
-init_features();
+// src/lib/features.ts
+var NATIVE_MESSAGING_ENABLED = false;
 
 // src/lib/file-upload.ts
 async function runBrowserFileParseRequest(client2, message) {
@@ -516,6 +475,37 @@ var LOGIN_MARKERS = [
   "your institution does not have access",
   "purchase a subscription to gain access"
 ];
+var METADATA_MARKERS = [
+  "citation_title",
+  "citation_doi",
+  "dc.identifier",
+  "dc:identifier",
+  "dc.title",
+  "dc:title",
+  "prism.doi",
+  "prism:doi"
+];
+var BODY_MARKERS = [
+  "<main",
+  "<article",
+  "article-section__content",
+  "article__body",
+  "article-body",
+  "article-content",
+  "article__content",
+  "fulltext-view",
+  "hlfld-fulltext",
+  "main-content",
+  "main-content__body",
+  "c-article-body",
+  "c-article-section",
+  "article-section",
+  "references-list",
+  "reference-section",
+  "references",
+  "ltx_document",
+  "ltx_abstract"
+];
 var ARTICLE_XML_MARKERS = [
   "<article",
   "<body",
@@ -524,10 +514,21 @@ var ARTICLE_XML_MARKERS = [
   "full-text-retrieval-response",
   "originaltext"
 ];
-function classifyAccessShell(html) {
+function hasAnyMarker(text, markers) {
+  return markers.some((marker) => text.includes(marker));
+}
+function hasArticleSignalsInHtml(html) {
+  const lowered = String(html || "").toLowerCase();
+  return hasAnyMarker(lowered, METADATA_MARKERS) && hasAnyMarker(lowered, BODY_MARKERS);
+}
+function classifyAccessShell(html, options) {
   const lowered = String(html || "").toLowerCase();
   if (CHALLENGE_MARKERS.some((marker) => lowered.includes(marker))) {
     return "challenge";
+  }
+  const hasArticleSignals = options?.hasArticleSignals ?? hasArticleSignalsInHtml(html);
+  if (hasArticleSignals) {
+    return null;
   }
   if (LOGIN_MARKERS.some((marker) => lowered.includes(marker)) || lowered.includes("password") && lowered.includes("sign in")) {
     return "login";
@@ -540,9 +541,6 @@ function isLikelyChallengeOrLoginShell(html) {
 function isLikelyHtmlDocument(text) {
   const lowered = String(text || "").trim().toLowerCase();
   return lowered.startsWith("<!doctype html") || lowered.startsWith("<html") || lowered.includes("<html");
-}
-function hasAnyMarker(text, markers) {
-  return markers.some((marker) => text.includes(marker));
 }
 function isLikelyStructuredArticleXml(text) {
   const lowered = String(text || "").trim().toLowerCase();
@@ -839,12 +837,14 @@ async function executeCaptureCurrentTabHtml(context) {
         nextCommand: buildCliParseCommand(context.input)
       };
     }
+    const sourceUrl = capture.sourceUrl || inferHttpUrl(context.tabUrl) || inferHttpUrl(context.input);
     return {
       success: true,
       rawArtifact: new Blob([capture.html], { type: "text/html" }),
       filename: capture.payloadName || "paper.html",
       artifactKind: "html",
-      sourceDoi: inferSourceDoi(context.input)
+      sourceDoi: inferSourceDoi(context.input),
+      ...sourceUrl ? { sourceUrl } : {}
     };
   } catch (error) {
     return { success: false, error: String(error) };
@@ -926,12 +926,14 @@ async function executeFetchOaRepository(context, routePlan) {
       return { success: false, error: `OA fetch failed: ${response.status}` };
     }
     const html = await response.text();
+    const sourceUrl = response.url || oaUrl;
     return {
       success: true,
       rawArtifact: new Blob([html], { type: "text/html" }),
       filename: "paper.html",
       artifactKind: "html",
-      sourceDoi: inferSourceDoi(context.input)
+      sourceDoi: inferSourceDoi(context.input),
+      ...sourceUrl ? { sourceUrl } : {}
     };
   } catch (error) {
     return { success: false, error: String(error) };
@@ -955,12 +957,14 @@ async function executeFetchBrowserSource(context, routePlan) {
       });
       const html = response?.html;
       if (response?.ok && html?.ok && html.payloadText) {
+        const sourceUrl = html.sourceUrl || inferHttpUrl(context.tabUrl) || inferHttpUrl(context.input);
         return {
           success: true,
           rawArtifact: new Blob([html.payloadText], { type: "text/html" }),
           filename: html.payloadName || "paper.html",
           artifactKind: "html",
-          sourceDoi: inferSourceDoi(context.input)
+          sourceDoi: inferSourceDoi(context.input),
+          ...sourceUrl ? { sourceUrl } : {}
         };
       }
     } catch {
@@ -971,6 +975,10 @@ async function executeFetchBrowserSource(context, routePlan) {
 function inferSourceDoi(input) {
   const trimmed = String(input || "").trim();
   return /^10\.\S+/i.test(trimmed) ? trimmed : void 0;
+}
+function inferHttpUrl(value) {
+  const trimmed = String(value || "").trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : void 0;
 }
 function inferElsevierIdentifier(input) {
   const doi = inferSourceDoi(input);
@@ -1136,6 +1144,7 @@ async function executeSsotActionSequence(parseClient, routePlan, context) {
             filename: result.filename || "paper.fulltext",
             sourceDoi: result.sourceDoi,
             sourceInput: context.input,
+            ...result.sourceUrl ? { sourceUrl: result.sourceUrl } : {},
             artifactKind: result.artifactKind || inferArtifactKindFromFilename(result.filename)
           });
           return { success: true, taskId: task.task_id, task };
@@ -1246,7 +1255,7 @@ var nativePollInFlight = false;
 var client = createApiClient(readSettings);
 var routerSSOT = createRouterSSOTClient(readSettings);
 if (NATIVE_MESSAGING_ENABLED) {
-  void Promise.resolve().then(() => (init_native_bridge(), native_bridge_exports)).then(({ isHostBridgeAvailable: isHostBridgeAvailable2 }) => {
+  void Promise.resolve().then(() => (init_native_bridge_empty(), native_bridge_empty_exports)).then(({ isHostBridgeAvailable: isHostBridgeAvailable2 }) => {
     if (!isHostBridgeAvailable2()) {
       return;
     }
@@ -1371,11 +1380,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!response?.ok || !capture?.ok || !capture.html) {
         throw new Error(capture?.failureMessage || "Current-page HTML capture failed.");
       }
+      const sourceUrl = capture.sourceUrl || message.pageContext?.tabUrl;
       return client.createRawUploadTask({
         rawFile: new Blob([capture.html], { type: "text/html" }),
         filename: capture.payloadName || "paper.html",
         sourceDoi: inferSourceDoi2(message.input),
-        sourceInput: message.input || capture.sourceUrl || message.pageContext?.tabUrl,
+        sourceInput: message.input || sourceUrl,
+        ...sourceUrl ? { sourceUrl } : {},
         artifactKind: "html"
       });
     })().then((result) => sendResponse({ ok: true, result })).catch(
@@ -1432,7 +1443,7 @@ async function pollNativeCaptureJobs() {
   if (!NATIVE_MESSAGING_ENABLED || nativePollInFlight) {
     return;
   }
-  const bridge = await Promise.resolve().then(() => (init_native_bridge(), native_bridge_exports));
+  const bridge = await Promise.resolve().then(() => (init_native_bridge_empty(), native_bridge_empty_exports));
   if (!bridge.isHostBridgeAvailable()) {
     return;
   }
@@ -1448,7 +1459,7 @@ async function pollNativeCaptureJobs() {
   }
 }
 async function runNativeCaptureJob(job) {
-  const bridge = await Promise.resolve().then(() => (init_native_bridge(), native_bridge_exports));
+  const bridge = await Promise.resolve().then(() => (init_native_bridge_empty(), native_bridge_empty_exports));
   const jobId = String(job.job_id || "").trim();
   const input = String(job.input || job.open_url || "").trim();
   if (!jobId || !input) {
