@@ -21,8 +21,10 @@ import (
 )
 
 const (
-	workerPort = "8788"
-	workerURL  = "http://127.0.0.1:" + workerPort
+	workerPort             = "8788"
+	workerURL              = "http://127.0.0.1:" + workerPort
+	workerStartTimeout     = 15 * time.Second
+	workerHealthPollPeriod = 100 * time.Millisecond
 )
 
 type Status struct {
@@ -322,29 +324,79 @@ func Ensure() (Status, error) {
 }
 
 func systemBrowserPresent() bool {
-	if runtime.GOOS == "darwin" {
+	return systemBrowserPresentForOS(runtime.GOOS, os.Getenv, os.Stat, exec.LookPath)
+}
+
+func systemBrowserPresentForOS(
+	goos string,
+	getenv func(string) string,
+	stat func(string) (os.FileInfo, error),
+	lookPath func(string) (string, error),
+) bool {
+	switch goos {
+	case "darwin":
 		for _, path := range []string{
 			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 			"/Applications/Chromium.app/Contents/MacOS/Chromium",
 		} {
-			if _, err := os.Stat(path); err == nil {
+			if _, err := stat(path); err == nil {
+				return true
+			}
+		}
+	case "windows":
+		for _, path := range windowsBrowserCandidates(getenv) {
+			if _, err := stat(path); err == nil {
 				return true
 			}
 		}
 	}
 	for _, name := range []string{"google-chrome", "google-chrome-stable", "microsoft-edge", "chromium", "chromium-browser", "chrome", "msedge"} {
-		if _, err := exec.LookPath(name); err == nil {
+		if _, err := lookPath(name); err == nil {
 			return true
 		}
 	}
 	return false
 }
 
+func windowsBrowserCandidates(getenv func(string) string) []string {
+	programFiles := strings.TrimSpace(getenv("ProgramFiles"))
+	if programFiles == "" {
+		programFiles = `C:\Program Files`
+	}
+	programFilesX86 := strings.TrimSpace(getenv("ProgramFiles(x86)"))
+	if programFilesX86 == "" {
+		programFilesX86 = `C:\Program Files (x86)`
+	}
+	localAppData := strings.TrimSpace(getenv("LOCALAPPDATA"))
+	bases := []string{programFiles, programFilesX86}
+	if localAppData != "" {
+		bases = append(bases, localAppData)
+	}
+	rels := []string{
+		filepath.Join("Google", "Chrome", "Application", "chrome.exe"),
+		filepath.Join("Microsoft", "Edge", "Application", "msedge.exe"),
+	}
+	candidates := make([]string, 0, len(bases)*len(rels))
+	for _, base := range bases {
+		for _, rel := range rels {
+			candidates = append(candidates, filepath.Join(base, rel))
+		}
+	}
+	return candidates
+}
+
 func health(ctx context.Context) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, workerURL+"/health", nil)
+	return healthAt(ctx, workerURL, "")
+}
+
+func healthAt(ctx context.Context, baseURL, token string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/health", nil)
 	if err != nil {
 		return false
+	}
+	if strings.TrimSpace(token) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
 	}
 	client := &http.Client{Timeout: 800 * time.Millisecond}
 	response, err := client.Do(req)
@@ -355,16 +407,35 @@ func health(ctx context.Context) bool {
 	return response.StatusCode < 400
 }
 
+func waitForWorkerHealth(probe func(context.Context) bool, timeout, pollPeriod time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if probe(context.Background()) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(pollPeriod)
+	}
+}
+
 func Start() (*Handle, error) {
 	if !Enabled() || !sourcePresent() {
 		return nil, nil
 	}
-	if health(context.Background()) {
-		return nil, nil
-	}
 	cfg, err := loadConfig()
 	if err != nil {
+		if health(context.Background()) {
+			return nil, nil
+		}
 		return nil, err
+	}
+	probe := func(ctx context.Context) bool {
+		return healthAt(ctx, workerURL, cfg.Token)
+	}
+	if probe(context.Background()) {
+		return nil, nil
 	}
 	python, err := venvPython()
 	if err != nil {
@@ -385,11 +456,8 @@ func Start() (*Handle, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	for attempt := 0; attempt < 30; attempt++ {
-		if health(context.Background()) {
-			return &Handle{cmd: cmd}, nil
-		}
-		time.Sleep(100 * time.Millisecond)
+	if waitForWorkerHealth(probe, workerStartTimeout, workerHealthPollPeriod) {
+		return &Handle{cmd: cmd}, nil
 	}
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()

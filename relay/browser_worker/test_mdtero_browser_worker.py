@@ -127,10 +127,118 @@ class ArticlePdfCandidateTests(unittest.TestCase):
 
         self.assertIn("citation_title", html)
         self.assertIn("<article>", html)
-        self.assertIn("script,noscript,style,link,base,iframe", page.script)
+        self.assertIn("math\\/tex", page.script)
+        self.assertIn("application\\/ld\\+json", page.script)
+        self.assertIn("noscript,style,link,base,iframe", page.script)
         self.assertIn("sensitiveName", page.script)
+        self.assertIn("sensitiveQueryParam", page.script)
         self.assertIn("safeMetaNames", page.script)
-        self.assertIn("srcset|data-srcset", page.script)
+        self.assertIn("citation_abstract", page.script)
+        self.assertIn("prism.publicationname", page.script)
+        self.assertIn("og:title", page.script)
+        self.assertIn("allowHashOnly", page.script)
+        self.assertIn("srcsetName", page.script)
+        self.assertIn("data-original", page.script)
+        self.assertNotIn("parsed.search = ''", page.script)
+
+    def test_sanitized_article_html_includes_bounded_figure_inlining_and_tight_data_uri_guard(self):
+        class Page:
+            script = ""
+
+            def evaluate(self, script):
+                self.script = script
+                return "<!doctype html>\n<html><body><article>Text</article></body></html>"
+
+        page = Page()
+        self.worker.BrowserWorker._sanitized_article_html(page)
+
+        self.assertGreater(self.worker.MAX_HTML_BYTES, 0)
+        self.assertLess(self.worker.MAX_HTML_BYTES, self.worker.MAX_ARTIFACT_BYTES)
+        self.assertIn(f"const MAX_HTML_BYTES = {self.worker.MAX_HTML_BYTES};", page.script)
+        self.assertIn("const MAX_FIGURE_EDGE_PX = 1800;", page.script)
+        self.assertIn("const PNG_TO_JPEG_THRESHOLD = 400000;", page.script)
+        self.assertIn("const MAX_FIGURE_BYTES = Math.floor(1.2 * 1024 * 1024);", page.script)
+        self.assertIn("const MAX_TOTAL_FIGURE_BYTES = 8 * 1024 * 1024;", page.script)
+        self.assertIn("canvas.toDataURL('image/png')", page.script)
+        self.assertIn("canvas.toDataURL('image/jpeg', 0.88)", page.script)
+        self.assertIn("naturalWidth < 64 || naturalHeight < 64", page.script)
+        self.assertIn(
+            r"/^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=\s]{4,}$/i",
+            page.script,
+        )
+        self.assertIn("isTinyDataImage", page.script)
+        self.assertIn("estimatedHtmlBytes + deltaBytes > MAX_HTML_BYTES", page.script)
+        for container in (
+            "figure img",
+            ".figure img",
+            ".figureView img",
+            ".html-fig-wrap img",
+            "article img",
+            "main img",
+            ".c-article-body img",
+            ".article__body img",
+            ".hlFld-Fulltext img",
+        ):
+            self.assertIn(container, page.script)
+
+    def test_text_looks_like_article_rejects_short_abstract_paywall_pages(self):
+        paywall_html = (
+            "<html><head><meta name='citation_title' content='Paywalled Paper'>"
+            + ("<meta name='description' content='Padding metadata'>\n" * 80)
+            + "</head><body><article><div class='abstract'>Short abstract only.</div>"
+            + "<p>Purchase a subscription to gain access</p></article></body></html>"
+        )
+        self.assertGreater(len(paywall_html), 4000)
+        self.assertFalse(self.worker.text_looks_like_article(paywall_html))
+        self.assertEqual(self.worker.classify_shell(paywall_html), "browser_login_required")
+
+        fulltext_html = (
+            "<html><head><meta name='citation_title' content='Full Paper'></head>"
+            "<body><nav>Institutional sign in</nav><article class='article__body'>"
+            + ("This is a complete full-text research paragraph with experimental details. " * 80)
+            + "</article></body></html>"
+        )
+        self.assertTrue(self.worker.text_looks_like_article(fulltext_html))
+        self.assertIsNone(self.worker.classify_shell(fulltext_html))
+
+    def test_windows_default_browser_executable_checks_chrome_and_edge(self):
+        chrome_path = self.worker.Path(r"C:\Program Files") / "Google" / "Chrome" / "Application" / "chrome.exe"
+        with mock.patch.object(self.worker.sys, "platform", "win32"), mock.patch.dict(
+            self.worker.os.environ,
+            {
+                "ProgramFiles": r"C:\Program Files",
+                "ProgramFiles(x86)": r"C:\Program Files (x86)",
+                "LOCALAPPDATA": r"C:\Users\alice\AppData\Local",
+            },
+            clear=False,
+        ), mock.patch.object(
+            self.worker.Path,
+            "exists",
+            autospec=True,
+            side_effect=lambda p: str(p) == str(chrome_path),
+        ), mock.patch.object(self.worker.shutil, "which", return_value=None):
+            self.assertEqual(self.worker._default_browser_executable(), str(chrome_path))
+
+    def test_wait_for_article_hydration_waits_for_body_and_returns_when_hydrated(self):
+        class Page:
+            def __init__(self):
+                self.polls = 0
+                self.waits = 0
+
+            def evaluate(self, _script, _recipe=None):
+                self.polls += 1
+                if self.polls == 1:
+                    return {"readyState": "interactive", "bodyTextLen": 120, "hasPdf": False}
+                return {"readyState": "complete", "bodyTextLen": 2400, "hasPdf": False}
+
+            def wait_for_timeout(self, _ms):
+                self.waits += 1
+
+        page = Page()
+        worker = object.__new__(self.worker.BrowserWorker)
+        worker._wait_for_article_hydration(page, self.worker.time.monotonic() + 5, recipe="article_fulltext")
+        self.assertEqual(page.polls, 2)
+        self.assertEqual(page.waits, 1)
 
     def test_fetch_accepts_single_fulltext_recipe(self):
         worker = object.__new__(self.worker.BrowserWorker)

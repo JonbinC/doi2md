@@ -112,6 +112,118 @@ describe("buildPageCaptureResult", () => {
     expect(result.html).not.toContain("chrome-extension://");
     expect(result.html).not.toContain("visibility:hidden !important");
   });
+
+  it("accepts authenticated Wiley/Springer full-text HTML with Sign in nav and PDF toolbar links", () => {
+    const result = buildPageCaptureResult({
+      url: "https://onlinelibrary.wiley.com/doi/full/10.1002/demo",
+      title: "Authenticated Wiley Article",
+      html: `
+        <html>
+          <head>
+            <meta name="citation_title" content="Demo Authenticated Article" />
+            <meta name="citation_doi" content="10.1002/demo" />
+            <link rel="alternate" type="application/pdf" href="/doi/pdf/10.1002/demo" />
+          </head>
+          <body>
+            <header>
+              <a href="/action/login">Sign in</a>
+              <span>Institutional access</span>
+              <a href="/doi/pdf/10.1002/demo">PDF</a>
+              <a href="/doi/pdfdirect/10.1002/demo">Direct PDF</a>
+              <a href="/doi/epdf/10.1002/demo">ePDF</a>
+            </header>
+            <main>
+              <article class="article__body">
+                <h1>Demo Authenticated Article</h1>
+                <section class="article-section__content"><p>Full body paragraph.</p></section>
+              </article>
+            </main>
+          </body>
+        </html>
+      `
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      throw new Error(`Expected ok capture, got ${result.failureCode}`);
+    }
+    expect(result.html).toContain("Full body paragraph.");
+  });
+
+  it("detects unambiguous PDF embed shells including application/pdf contentType and embed tags", () => {
+    const byContentType = buildPageCaptureResult({
+      url: "https://onlinelibrary.wiley.com/doi/pdf/10.1002/demo",
+      title: "PDF View",
+      contentType: "application/pdf",
+      html: `
+        <html>
+          <head><meta name="citation_title" content="PDF" /></head>
+          <body><main><article>Viewer wrapper</article></main></body>
+        </html>
+      `
+    });
+    expect(byContentType).toMatchObject({
+      ok: false,
+      failureCode: "article_body_missing",
+      failureContext: expect.objectContaining({ isPdfEmbedShell: true })
+    });
+
+    const byEmbed = buildPageCaptureResult({
+      url: "https://publisher.example/pdf",
+      title: "PDF View",
+      html: `
+        <html>
+          <head><meta name="citation_title" content="PDF" /></head>
+          <body><embed type="application/pdf" src="/paper.pdf" /></body>
+        </html>
+      `
+    });
+    expect(byEmbed).toMatchObject({
+      ok: false,
+      failureCode: "article_body_missing",
+      failureContext: expect.objectContaining({ isPdfEmbedShell: true })
+    });
+  });
+
+  it("preserves math/tex and ld+json scripts, strips executable scripts and inline handlers, and keeps nested siblings intact", () => {
+    const result = buildPageCaptureResult({
+      url: "https://link.springer.com/article/10.1007/demo",
+      title: "Math and JSON-LD",
+      html: `
+        <html>
+          <head>
+            <meta name="citation_doi" content="10.1007/demo" />
+            <script type="application/ld+json" src="https://evil.invalid/x.js" onload="steal()">{"@type":"ScholarlyArticle"}</script>
+            <script>window.__bad = true;</script>
+          </head>
+          <body>
+            <div class="glarity--summary"><div><span>Nested overlay</span></div></div>
+            <main onclick="evilClick()">
+              <article class="c-article-body">
+                <p onerror="x()">Energy <script type="math/tex; mode=display">E = mc^2</script></p>
+              </article>
+            </main>
+          </body>
+        </html>
+      `
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      throw new Error("expected ok result");
+    }
+    expect(result.html).toContain('type="application/ld+json"');
+    expect(result.html).toContain('"@type":"ScholarlyArticle"');
+    expect(result.html).toContain('type="math/tex; mode=display"');
+    expect(result.html).toContain("E = mc^2");
+    expect(result.html).not.toContain("window.__bad");
+    expect(result.html).not.toContain("Nested overlay");
+    expect(result.html).not.toContain("evilClick");
+    expect(result.html).not.toContain("onload=");
+    expect(result.html).not.toContain("onerror=");
+    expect(result.html).not.toContain("https://evil.invalid/x.js");
+    expect(result.html).toContain("<article class=\"c-article-body\">");
+  });
 });
 
 describe("downloadEpubArtifact", () => {

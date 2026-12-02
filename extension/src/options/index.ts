@@ -384,7 +384,7 @@ async function refreshHistory() {
               triggerBlobDownload(result.blob, result.filename);
               dlBtn.textContent = formatArtifactActionLabel(key);
             } catch (err) {
-              renderHistoryNotice(`${copyFor(uiLanguage).downloadFailed} ${(err as Error).message}`, "#b91c1c");
+              renderHistoryNotice(`${copyFor(uiLanguage).downloadFailed} ${(err as Error).message}`, "var(--danger)");
               dlBtn.textContent = formatArtifactActionLabel(key);
             }
           });
@@ -405,7 +405,7 @@ async function refreshHistory() {
     }
   } catch (error) {
     const errorPrefix = copy.historyError;
-    renderHistoryNotice(`${errorPrefix}${(error as Error).message}`, "#f44336");
+    renderHistoryNotice(`${errorPrefix}${(error as Error).message}`, "var(--danger)");
   }
 }
 

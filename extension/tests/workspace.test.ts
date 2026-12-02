@@ -128,15 +128,30 @@ describe("workspace", () => {
   it("keeps the extension shell aligned with the Mdtero website palette", () => {
     const styles = readFileSync(resolve("src/styles.css"), "utf-8");
 
-    expect(styles).toContain("--background: #fcf7f1");
-    expect(styles).toContain("--primary: #6d3920");
-    expect(styles).toContain("--secondary: #f7efe6");
-    expect(styles).toContain("--accent: #e2b792");
-    expect(styles).toContain("--input-background: #f8f1e9");
-    expect(styles).toContain("--surface: rgba(255, 253, 249, 0.88)");
-    expect(styles).toContain("--surface-muted: rgba(244, 236, 227, 0.58)");
-    expect(styles).toContain("--success: #0f766e");
+    expect(styles).toContain("--background: #f4f2ef");
+    expect(styles).toContain("--foreground: #2c302e");
+    expect(styles).toContain("--card: #fdfcfb");
+    expect(styles).toContain("--primary: #a3542f");
+    expect(styles).toContain("--primary-hover: #6d3920");
+    expect(styles).toContain("--secondary: #f6e9e0");
+    expect(styles).toContain("--secondary-foreground: #6d3920");
+    expect(styles).toContain("--muted: #f8f7f5");
+    expect(styles).toContain("--muted-foreground: #626965");
+    expect(styles).toContain("--accent: #f6e9e0");
+    expect(styles).toContain("--accent-foreground: #6d3920");
+    expect(styles).toContain("--border: rgba(60, 47, 36, 0.12)");
+    expect(styles).toContain("--input-background: #f8f7f5");
+    expect(styles).toContain("--surface: #fdfcfb");
+    expect(styles).toContain("--surface-muted: #f8f7f5");
+    expect(styles).toContain("--ring: #a36948");
+    expect(styles).toContain("--success: #206e56");
+    expect(styles).toContain("--danger: #923d32");
+    expect(styles).toContain("--warning: #895714");
     expect(styles).not.toContain("--primary: #111827");
+    expect(styles).not.toContain("#50291a");
+    expect(styles).not.toContain("rgba(15, 118, 110,");
+    expect(styles).not.toContain("rgba(180, 83, 9,");
+    expect(styles).not.toContain("rgba(185, 28, 28,");
   });
 
   it("keeps popup and options layouts bounded for extension viewports", () => {
@@ -162,7 +177,7 @@ describe("workspace", () => {
     expect(styles).toContain(".cli-handoff-plan { grid-column: 1 / -1;");
     expect(styles).toContain(".cli-handoff-plan li { overflow-wrap: anywhere;");
     expect(styles).toContain("white-space: pre-wrap;");
-    expect(styles).toContain(".hero { background: linear-gradient(180deg, rgba(255, 253, 249, 0.96), rgba(255, 250, 244, 0.88)), linear-gradient(135deg, rgba(109, 57, 32, 0.06), transparent 52%);");
+    expect(styles).toContain(".hero { background: linear-gradient(180deg, var(--surface), color-mix(in srgb, var(--surface) 92%, var(--secondary))), linear-gradient(135deg, color-mix(in srgb, var(--primary) 6%, transparent), transparent 52%);");
   });
 
   it("keeps options scoped to extension settings instead of CLI onboarding", () => {

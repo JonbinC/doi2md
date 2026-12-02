@@ -22,6 +22,7 @@ export interface RawUploadTaskRequest {
   filename?: string;
   sourceDoi?: string;
   sourceInput?: string;
+  sourceUrl?: string;
   artifactKind?: "pdf" | "epub" | "html" | "xml" | string;
 }
 
@@ -140,6 +141,7 @@ export interface ActionResult {
   rawArtifact?: Blob;
   filename?: string;
   sourceDoi?: string;
+  sourceUrl?: string;
   artifactKind?: "pdf" | "epub" | "html" | "xml" | string;
   error?: string;
   nextCommand?: string;

@@ -344,6 +344,7 @@ describe("executeAction", () => {
 
     expect(result.success).toBe(true);
     expect(result.filename).toBe("paper.html");
+    expect(result.sourceUrl).toBe("https://example.org/full");
     expect(chromeStub.tabs.sendMessage).toHaveBeenCalledWith(42, {
       type: "mdtero.fetch_html.request",
       candidateUrls: ["https://example.org/full"],

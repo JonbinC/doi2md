@@ -155,11 +155,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!response?.ok || !capture?.ok || !capture.html) {
         throw new Error(capture?.failureMessage || "Current-page HTML capture failed.");
       }
+      const sourceUrl = capture.sourceUrl || message.pageContext?.tabUrl;
       return client.createRawUploadTask({
         rawFile: new Blob([capture.html], { type: "text/html" }),
         filename: capture.payloadName || "paper.html",
         sourceDoi: inferSourceDoi(message.input),
-        sourceInput: message.input || capture.sourceUrl || message.pageContext?.tabUrl,
+        sourceInput: message.input || sourceUrl,
+        ...(sourceUrl ? { sourceUrl } : {}),
         artifactKind: "html",
       });
     })()

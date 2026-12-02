@@ -30,6 +30,7 @@ export interface UploadedParseTaskPayload {
   filename?: string;
   sourceDoi?: string;
   sourceInput?: string;
+  sourceUrl?: string;
   artifactKind?: string;
 }
 
@@ -66,6 +67,7 @@ function buildFulltextUploadBody(params: {
   filename: string;
   sourceDoi?: string;
   sourceInput?: string;
+  sourceUrl?: string;
   artifactKind?: string;
 }) {
   const body = new FormData();
@@ -75,6 +77,9 @@ function buildFulltextUploadBody(params: {
   }
   if (params.sourceInput) {
     body.set("source_input", params.sourceInput);
+  }
+  if (params.sourceUrl) {
+    body.set("source_url", params.sourceUrl);
   }
   if (params.artifactKind) {
     body.set("artifact_kind", params.artifactKind);
@@ -243,21 +248,18 @@ export function createApiClient(
       }, { requireAuth: true }).then((response) => response.json() as Promise<ParseTaskResponse>);
     },
     createUploadedParseTask(payload: UploadedParseTaskPayload) {
-      const body = new FormData();
       const upload = payload.paperFile ?? payload.xmlFile;
       if (!upload) {
         throw new Error("No file was provided for upload.");
       }
-      body.set("paper_file", upload, payload.filename ?? "paper.fulltext");
-      if (payload.sourceDoi) {
-        body.set("source_doi", payload.sourceDoi);
-      }
-      if (payload.sourceInput) {
-        body.set("source_input", payload.sourceInput);
-      }
-      if (payload.artifactKind) {
-        body.set("artifact_kind", payload.artifactKind);
-      }
+      const body = buildFulltextUploadBody({
+        file: upload,
+        filename: payload.filename ?? "paper.fulltext",
+        sourceDoi: payload.sourceDoi,
+        sourceInput: payload.sourceInput,
+        sourceUrl: payload.sourceUrl,
+        artifactKind: payload.artifactKind
+      });
       return request("/api/v1/tasks/upload", {
         method: "POST",
         body
@@ -269,6 +271,7 @@ export function createApiClient(
         filename: payload.filename ?? "paper.fulltext",
         sourceDoi: payload.sourceDoi,
         sourceInput: payload.sourceInput,
+        sourceUrl: payload.sourceUrl,
         artifactKind: payload.artifactKind
       });
       return request("/api/v1/tasks/upload", {

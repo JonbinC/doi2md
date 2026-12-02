@@ -70,6 +70,13 @@ func (m unsupportedManager) Status() (string, error) {
 	return "unsupported", nil
 }
 
+func normalizeServeArgs(args []string) []string {
+	if len(args) > 0 && args[0] == "serve" {
+		return args
+	}
+	return append([]string{"serve"}, args...)
+}
+
 func quoteArgs(args []string) string {
 	if len(args) == 0 {
 		return ""

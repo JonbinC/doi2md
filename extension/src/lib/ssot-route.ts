@@ -30,6 +30,7 @@ export interface ParseClientLike {
     filename?: string;
     sourceDoi?: string;
     sourceInput?: string;
+    sourceUrl?: string;
     artifactKind?: string;
   }): Promise<ParseTaskResponse>;
 }
@@ -99,6 +100,7 @@ export async function executeSsotActionSequence(
             filename: result.filename || "paper.fulltext",
             sourceDoi: result.sourceDoi,
             sourceInput: context.input,
+            ...(result.sourceUrl ? { sourceUrl: result.sourceUrl } : {}),
             artifactKind: result.artifactKind || inferArtifactKindFromFilename(result.filename),
           });
           return { success: true, taskId: task.task_id, task };

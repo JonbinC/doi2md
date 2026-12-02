@@ -164,8 +164,6 @@ var LOGIN_MARKERS = [
   "purchase a subscription to gain access"
 ];
 var PDF_SHELL_MARKERS = [
-  'id="pdf-iframe"',
-  'type="application/pdf"',
   "/doi/pdfdirect/",
   "/epdf",
   "/doi/pdf/"
@@ -212,10 +210,59 @@ var ARTICLE_XML_MARKERS = [
   "full-text-retrieval-response",
   "originaltext"
 ];
-function classifyAccessShell(html) {
+var EXTENSION_MARKER_SUBSTRINGS = [
+  "glarity",
+  "tp-extension",
+  "tcb-extension",
+  "crx-",
+  "shadowll"
+];
+var STRIPPED_BLOCK_TAGS = /* @__PURE__ */ new Set([
+  "style",
+  "noscript",
+  "iframe",
+  "object",
+  "embed",
+  "shadow-host"
+]);
+var VOID_HTML_TAGS = /* @__PURE__ */ new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr"
+]);
+function hasAnyMarker(text, markers) {
+  return markers.some((marker) => text.includes(marker));
+}
+function hasArticleSignalsInHtml(html) {
+  const lowered = String(html || "").toLowerCase();
+  return hasAnyMarker(lowered, METADATA_MARKERS) && hasAnyMarker(lowered, BODY_MARKERS);
+}
+function hasUnambiguousPdfEmbedShell(html, contentType) {
+  if (String(contentType || "").toLowerCase().includes("application/pdf")) {
+    return true;
+  }
+  const raw = String(html || "");
+  return /<iframe\b[^>]*\bid=["']pdf-iframe["']/i.test(raw) || /<(?:embed|iframe|object)\b[^>]*\btype=["']application\/pdf["']/i.test(raw);
+}
+function classifyAccessShell(html, options) {
   const lowered = String(html || "").toLowerCase();
   if (CHALLENGE_MARKERS.some((marker) => lowered.includes(marker))) {
     return "challenge";
+  }
+  const hasArticleSignals = options?.hasArticleSignals ?? hasArticleSignalsInHtml(html);
+  if (hasArticleSignals) {
+    return null;
   }
   if (LOGIN_MARKERS.some((marker) => lowered.includes(marker)) || lowered.includes("password") && lowered.includes("sign in")) {
     return "login";
@@ -229,68 +276,320 @@ function isLikelyHtmlDocument(text) {
   const lowered = String(text || "").trim().toLowerCase();
   return lowered.startsWith("<!doctype html") || lowered.startsWith("<html") || lowered.includes("<html");
 }
-function hasAnyMarker(text, markers) {
-  return markers.some((marker) => text.includes(marker));
+function isPreservedScriptType(typeAttr) {
+  const mediaType = String(typeAttr || "").split(";")[0].trim().toLowerCase();
+  return mediaType === "application/ld+json" || mediaType === "math/tex";
 }
-function stripTagBlock(html, tagName) {
-  return html.replace(new RegExp(`<${tagName}\\b[^>]*>[\\s\\S]*?<\\/${tagName}>`, "gi"), "");
-}
-function stripSelfClosingTag(html, tagName) {
-  return html.replace(new RegExp(`<${tagName}\\b[^>]*\\/?>`, "gi"), "");
-}
-function stripTaggedNodesByAttributeMarker(html, markers) {
-  let cleaned = html;
-  for (const marker of markers) {
-    const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    cleaned = cleaned.replace(
-      new RegExp(
-        `<([a-z0-9:-]+)\\b[^>]*(?:id|class)=["'][^"']*${escaped}[^"']*["'][^>]*>[\\s\\S]*?<\\/\\1>`,
-        "gi"
-      ),
-      ""
-    );
-    cleaned = cleaned.replace(
-      new RegExp(
-        `<([a-z0-9:-]+)\\b[^>]*(?:id|class)=["'][^"']*${escaped}[^"']*["'][^>]*\\/?>`,
-        "gi"
-      ),
-      ""
-    );
+function stripInlineEventHandlersFromElement(element) {
+  for (const attr of Array.from(element.attributes)) {
+    if (/^on[a-z0-9_-]*$/i.test(attr.name)) {
+      element.removeAttribute(attr.name);
+    }
   }
-  return cleaned;
 }
-function stripStronglyHiddenNodes(html) {
-  return html.replace(
-    /<([a-z0-9:-]+)\b(?=[^>]*(?:aria-hidden=["']true["']|hidden\b))(?=[^>]*style=["'][^"']*(?:display\s*:\s*none|visibility\s*:\s*hidden)[^"']*["'])[^>]*>[\s\S]*?<\/\1>/gi,
-    ""
-  );
+function sanitizeHtmlWithDomParser(html) {
+  const hasDoctype = /^\s*<!doctype\s+html/i.test(html);
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const root = doc.documentElement;
+  if (!root) {
+    return "";
+  }
+  for (const script of Array.from(root.querySelectorAll("script"))) {
+    if (isPreservedScriptType(script.getAttribute("type"))) {
+      script.removeAttribute("src");
+      stripInlineEventHandlersFromElement(script);
+    } else {
+      script.remove();
+    }
+  }
+  for (const node of Array.from(root.querySelectorAll("style, noscript, iframe, object, embed, shadow-host, form, input"))) {
+    if (node.tagName === "FORM" && node.querySelector("article, main, .c-article-body, .article__body, .article-body, .hlFld-Fulltext, .ltx_document")) {
+      continue;
+    }
+    node.remove();
+  }
+  for (const node of Array.from(root.querySelectorAll("*"))) {
+    if (!node.isConnected) {
+      continue;
+    }
+    const idAndClass = `${node.getAttribute("id") || ""} ${node.getAttribute("class") || ""}`.toLowerCase();
+    if (EXTENSION_MARKER_SUBSTRINGS.some((marker) => idAndClass.includes(marker))) {
+      node.remove();
+      continue;
+    }
+    const src = (node.getAttribute("src") || "").trim().toLowerCase();
+    const href = (node.getAttribute("href") || "").trim().toLowerCase();
+    if (src.startsWith("chrome-extension://") || href.startsWith("chrome-extension://")) {
+      node.remove();
+      continue;
+    }
+    const isHiddenFlag = node.hasAttribute("hidden") || (node.getAttribute("aria-hidden") || "").trim().toLowerCase() === "true";
+    const inlineStyle = (node.getAttribute("style") || "").toLowerCase();
+    if (isHiddenFlag && /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(inlineStyle)) {
+      node.remove();
+      continue;
+    }
+    stripInlineEventHandlersFromElement(node);
+  }
+  return `${hasDoctype ? "<!doctype html>\n" : ""}${root.outerHTML}`.trim();
 }
-function stripExtensionResourceNodes(html) {
-  return html.replace(
-    /<([a-z0-9:-]+)\b[^>]*(?:src|href)=["']chrome-extension:\/\/[^"']+["'][^>]*>(?:[\s\S]*?<\/\1>)?/gi,
-    ""
-  );
+function findTagEnd(html, start) {
+  let quote = null;
+  for (let i = start; i < html.length; i += 1) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i;
+    }
+  }
+  return -1;
+}
+function parseTagAttributes(attrsPart) {
+  const attrs = [];
+  let i = 0;
+  let selfClosing = false;
+  const len = attrsPart.length;
+  while (i < len) {
+    while (i < len && /\s/.test(attrsPart[i])) i += 1;
+    if (i >= len) break;
+    if (attrsPart[i] === "/" && attrsPart.slice(i).trim() === "/") {
+      selfClosing = true;
+      break;
+    }
+    const start = i;
+    while (i < len && !/[\s=/>]/.test(attrsPart[i])) i += 1;
+    const name = attrsPart.slice(start, i);
+    if (!name) {
+      i += 1;
+      continue;
+    }
+    while (i < len && /\s/.test(attrsPart[i])) i += 1;
+    let value = "";
+    if (i < len && attrsPart[i] === "=") {
+      i += 1;
+      while (i < len && /\s/.test(attrsPart[i])) i += 1;
+      if (i < len && (attrsPart[i] === '"' || attrsPart[i] === "'")) {
+        const q = attrsPart[i];
+        i += 1;
+        const valStart = i;
+        while (i < len && attrsPart[i] !== q) i += 1;
+        value = attrsPart.slice(valStart, i);
+        if (i < len && attrsPart[i] === q) i += 1;
+      } else {
+        const valStart = i;
+        while (i < len && !/[\s>]/.test(attrsPart[i])) i += 1;
+        value = attrsPart.slice(valStart, i);
+      }
+    }
+    attrs.push({ name, value, raw: attrsPart.slice(start, i) });
+  }
+  return { attrs, selfClosing };
+}
+function getAttr(attrs, name) {
+  const lower = name.toLowerCase();
+  return attrs.find((attr) => attr.name.toLowerCase() === lower)?.value ?? "";
+}
+function hasAttr(attrs, name) {
+  const lower = name.toLowerCase();
+  return attrs.some((attr) => attr.name.toLowerCase() === lower);
+}
+function rebuildAttributes(attrs, options) {
+  const kept = attrs.filter((attr) => {
+    const lower = attr.name.toLowerCase();
+    if (/^on[a-z0-9_-]*$/.test(lower)) {
+      return false;
+    }
+    if (options?.stripSrc && lower === "src") {
+      return false;
+    }
+    return true;
+  });
+  return kept.length > 0 ? " " + kept.map((attr) => attr.raw).join(" ") : "";
+}
+function shouldDropByAttributes(attrs) {
+  const idAndClass = `${getAttr(attrs, "id")} ${getAttr(attrs, "class")}`.toLowerCase();
+  if (EXTENSION_MARKER_SUBSTRINGS.some((marker) => idAndClass.includes(marker))) {
+    return true;
+  }
+  const src = getAttr(attrs, "src").trim().toLowerCase();
+  const href = getAttr(attrs, "href").trim().toLowerCase();
+  if (src.startsWith("chrome-extension://") || href.startsWith("chrome-extension://")) {
+    return true;
+  }
+  const isHiddenFlag = hasAttr(attrs, "hidden") || getAttr(attrs, "aria-hidden").trim().toLowerCase() === "true";
+  const inlineStyle = getAttr(attrs, "style").toLowerCase();
+  return isHiddenFlag && /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(inlineStyle);
+}
+function findRawTextClose(html, tagName, start) {
+  const closePattern = new RegExp(`</${tagName}\\b[^>]*>`, "gi");
+  closePattern.lastIndex = start;
+  const match = closePattern.exec(html);
+  if (!match) {
+    return { contentEnd: html.length, tagEnd: html.length };
+  }
+  return { contentEnd: match.index, tagEnd: match.index + match[0].length };
+}
+function findBalancedElementClose(html, targetTag, start) {
+  let depth = 1;
+  let pos = start;
+  const lowerTarget = targetTag.toLowerCase();
+  while (pos < html.length) {
+    const lt = html.indexOf("<", pos);
+    if (lt === -1) {
+      return html.length;
+    }
+    if (html.startsWith("<!--", lt)) {
+      const commentEnd = html.indexOf("-->", lt + 4);
+      pos = commentEnd === -1 ? html.length : commentEnd + 3;
+      continue;
+    }
+    if (html.startsWith("</", lt)) {
+      const closeMatch = html.slice(lt + 2).match(/^([a-z0-9:-]+)\s*>/i);
+      if (!closeMatch) {
+        pos = lt + 2;
+        continue;
+      }
+      const closeEnd = lt + 2 + closeMatch[0].length;
+      if (closeMatch[1].toLowerCase() === lowerTarget) {
+        depth -= 1;
+        if (depth === 0) {
+          return closeEnd;
+        }
+      }
+      pos = closeEnd;
+      continue;
+    }
+    const openMatch = html.slice(lt + 1).match(/^([a-z0-9:-]+)(?=[\s/>]|$)/i);
+    if (!openMatch) {
+      pos = lt + 1;
+      continue;
+    }
+    const openTag = openMatch[1].toLowerCase();
+    const gt = findTagEnd(html, lt + 1 + openMatch[1].length);
+    if (gt === -1) {
+      return html.length;
+    }
+    if (openTag === "script" || openTag === "style") {
+      pos = findRawTextClose(html, openTag, gt + 1).tagEnd;
+      continue;
+    }
+    const { selfClosing } = parseTagAttributes(html.slice(lt + 1 + openMatch[1].length, gt));
+    if (openTag === lowerTarget && !selfClosing && !VOID_HTML_TAGS.has(openTag)) {
+      depth += 1;
+    }
+    pos = gt + 1;
+  }
+  return html.length;
+}
+function sanitizeHtmlWithScanner(html) {
+  const out = [];
+  let pos = 0;
+  while (pos < html.length) {
+    const lt = html.indexOf("<", pos);
+    if (lt === -1) {
+      out.push(html.slice(pos));
+      break;
+    }
+    out.push(html.slice(pos, lt));
+    if (html.startsWith("<!--", lt)) {
+      const commentEnd = html.indexOf("-->", lt + 4);
+      const end = commentEnd === -1 ? html.length : commentEnd + 3;
+      out.push(html.slice(lt, end));
+      pos = end;
+      continue;
+    }
+    if (html[lt + 1] === "!" || html[lt + 1] === "?") {
+      const gt2 = findTagEnd(html, lt + 2);
+      const end = gt2 === -1 ? html.length : gt2 + 1;
+      out.push(html.slice(lt, end));
+      pos = end;
+      continue;
+    }
+    if (html[lt + 1] === "/") {
+      const gt2 = findTagEnd(html, lt + 2);
+      const end = gt2 === -1 ? html.length : gt2 + 1;
+      out.push(html.slice(lt, end));
+      pos = end;
+      continue;
+    }
+    const openMatch = html.slice(lt + 1).match(/^([a-z0-9:-]+)(?=[\s/>]|$)/i);
+    if (!openMatch) {
+      out.push("<");
+      pos = lt + 1;
+      continue;
+    }
+    const tagName = openMatch[1];
+    const lowerTag = tagName.toLowerCase();
+    const attrStart = lt + 1 + tagName.length;
+    const gt = findTagEnd(html, attrStart);
+    if (gt === -1) {
+      out.push(html.slice(lt));
+      break;
+    }
+    const attrsPart = html.slice(attrStart, gt);
+    const { attrs, selfClosing } = parseTagAttributes(attrsPart);
+    const isVoid = selfClosing || VOID_HTML_TAGS.has(lowerTag);
+    if (lowerTag === "script") {
+      const { contentEnd, tagEnd } = isVoid ? { contentEnd: gt + 1, tagEnd: gt + 1 } : findRawTextClose(html, "script", gt + 1);
+      if (isPreservedScriptType(getAttr(attrs, "type"))) {
+        const cleanedAttrs2 = rebuildAttributes(attrs, { stripSrc: true });
+        if (isVoid) {
+          out.push(`<${tagName}${cleanedAttrs2}${selfClosing ? " /" : ""}>`);
+        } else {
+          out.push(`<${tagName}${cleanedAttrs2}>${html.slice(gt + 1, contentEnd)}<\/script>`);
+        }
+      }
+      pos = tagEnd;
+      continue;
+    }
+    if (STRIPPED_BLOCK_TAGS.has(lowerTag)) {
+      if (isVoid) {
+        pos = gt + 1;
+      } else if (lowerTag === "style") {
+        pos = findRawTextClose(html, "style", gt + 1).tagEnd;
+      } else {
+        pos = findBalancedElementClose(html, lowerTag, gt + 1);
+      }
+      continue;
+    }
+    if (lowerTag === "input") {
+      pos = gt + 1;
+      continue;
+    }
+    if (lowerTag === "form" && !isVoid) {
+      const endPos = findBalancedElementClose(html, "form", gt + 1);
+      const inner = html.slice(gt + 1, endPos).toLowerCase();
+      if (!hasAnyMarker(inner, BODY_MARKERS)) {
+        pos = endPos;
+        continue;
+      }
+    }
+    if (shouldDropByAttributes(attrs)) {
+      pos = isVoid ? gt + 1 : findBalancedElementClose(html, lowerTag, gt + 1);
+      continue;
+    }
+    const cleanedAttrs = rebuildAttributes(attrs);
+    out.push(`<${tagName}${cleanedAttrs}${selfClosing ? " /" : ""}>`);
+    pos = gt + 1;
+  }
+  return out.join("").trim();
 }
 function sanitizeCapturedHtml(html) {
-  let cleaned = String(html || "");
-  for (const tagName of ["script", "style", "noscript", "iframe", "object", "embed"]) {
-    cleaned = stripTagBlock(cleaned, tagName);
+  const source = String(html || "");
+  if (!source.trim()) {
+    return "";
   }
-  for (const tagName of ["iframe", "object", "embed"]) {
-    cleaned = stripSelfClosingTag(cleaned, tagName);
+  if (typeof DOMParser !== "undefined") {
+    return sanitizeHtmlWithDomParser(source);
   }
-  cleaned = stripTaggedNodesByAttributeMarker(cleaned, [
-    "glarity",
-    "tp-extension",
-    "tcb-extension",
-    "crx-",
-    "shadowll"
-  ]);
-  cleaned = stripTagBlock(cleaned, "shadow-host");
-  cleaned = stripSelfClosingTag(cleaned, "shadow-host");
-  cleaned = stripExtensionResourceNodes(cleaned);
-  cleaned = stripStronglyHiddenNodes(cleaned);
-  return cleaned.trim();
+  return sanitizeHtmlWithScanner(source);
 }
 function isLikelyStructuredArticleXml(text) {
   const lowered = String(text || "").trim().toLowerCase();
@@ -304,8 +603,14 @@ function isLikelyStructuredArticleXml(text) {
 }
 function buildPageCaptureResult(input) {
   const html = String(input.html || "");
+  const sanitizedHtml = sanitizeCapturedHtml(html);
+  const lowered = sanitizedHtml.toLowerCase();
+  const rawLowered = html.toLowerCase();
+  const hasMetadataSignals = hasAnyMarker(lowered, METADATA_MARKERS);
+  const hasBodySignals = hasAnyMarker(lowered, BODY_MARKERS);
+  const hasArticleSignals = hasMetadataSignals && hasBodySignals;
   const accessShell = classifyAccessShell(`${input.title}
-${html}`);
+${html}`, { hasArticleSignals });
   if (accessShell === "challenge") {
     return {
       ok: false,
@@ -320,7 +625,6 @@ ${html}`);
       failureMessage: "The tab is open, but Mdtero received a login, access, or subscription page instead of the article. Open the full-text or PDF view in this browser session, or upload the PDF/XML/EPUB."
     };
   }
-  const sanitizedHtml = sanitizeCapturedHtml(html);
   const normalizedUrl = String(input.url || "").toLowerCase();
   if (normalizedUrl.includes("arxiv.org/abs/")) {
     return {
@@ -336,14 +640,9 @@ ${html}`);
       }
     };
   }
-  const lowered = sanitizedHtml.toLowerCase();
-  const rawLowered = html.toLowerCase();
-  const hasMetadataSignals = hasAnyMarker(lowered, METADATA_MARKERS);
-  const hasBodySignals = hasAnyMarker(lowered, BODY_MARKERS);
   const hasPdfEmbedShellSignals = hasAnyMarker(rawLowered, PDF_SHELL_MARKERS);
   const hasPdfDownloadOnlySignals = hasAnyMarker(rawLowered, PDF_DOWNLOAD_LINK_MARKERS);
-  const hasArticleSignals = hasMetadataSignals && hasBodySignals;
-  const isPdfEmbedShell = hasPdfEmbedShellSignals || hasPdfDownloadOnlySignals && !hasArticleSignals;
+  const isPdfEmbedShell = hasUnambiguousPdfEmbedShell(html, input.contentType) || (hasPdfEmbedShellSignals || hasPdfDownloadOnlySignals) && !hasArticleSignals;
   if (isPdfEmbedShell || !hasArticleSignals) {
     return {
       ok: false,
@@ -803,6 +1102,381 @@ function shouldAcceptMdteroAuthMessage(event) {
 }
 
 // src/content.ts
+var EXTENSION_OVERLAY_MARKERS = [
+  "glarity",
+  "tp-extension",
+  "tcb-extension",
+  "crx-",
+  "shadowll"
+];
+function isExtensionOverlayElement(element) {
+  const tag = element.tagName.toLowerCase();
+  if (tag === "shadow-host") {
+    return true;
+  }
+  const idAndClass = `${element.getAttribute("id") || ""} ${element.getAttribute("class") || ""}`.toLowerCase();
+  if (EXTENSION_OVERLAY_MARKERS.some((marker) => idAndClass.includes(marker))) {
+    return true;
+  }
+  const src = (element.getAttribute("src") || "").trim().toLowerCase();
+  const href = (element.getAttribute("href") || "").trim().toLowerCase();
+  return src.startsWith("chrome-extension://") || href.startsWith("chrome-extension://");
+}
+function isPreservedScriptNode(element) {
+  if (element.tagName.toLowerCase() !== "script") {
+    return true;
+  }
+  const mediaType = (element.getAttribute("type") || "").split(";")[0].trim().toLowerCase();
+  return mediaType === "math/tex" || mediaType === "application/ld+json";
+}
+function shadowRootLooksUnsafe(shadowRoot) {
+  for (const child of Array.from(shadowRoot.querySelectorAll("*"))) {
+    if (isExtensionOverlayElement(child)) {
+      return true;
+    }
+  }
+  return false;
+}
+function mapCloneImagesToSource(sourceRoot, cloneRoot, imageMap) {
+  if (sourceRoot.tagName.toLowerCase() === "img" && cloneRoot.tagName.toLowerCase() === "img") {
+    imageMap.set(cloneRoot, sourceRoot);
+  }
+  const sourceImages = Array.from(sourceRoot.querySelectorAll("img"));
+  const cloneImages = Array.from(cloneRoot.querySelectorAll("img"));
+  const count = Math.min(sourceImages.length, cloneImages.length);
+  for (let i = 0; i < count; i += 1) {
+    imageMap.set(cloneImages[i], sourceImages[i]);
+  }
+}
+function cloneShadowFragment(shadowRoot, targetDoc, imageMap) {
+  const fragment = targetDoc.createDocumentFragment();
+  for (const child of Array.from(shadowRoot.childNodes)) {
+    if (child.nodeType === Node.ELEMENT_NODE) {
+      const el = child;
+      const tag = el.tagName.toLowerCase();
+      if (tag === "style" || tag === "link" || !isPreservedScriptNode(el) || isExtensionOverlayElement(el)) {
+        continue;
+      }
+    }
+    const imported = targetDoc.importNode(child, true);
+    if (child.nodeType === Node.ELEMENT_NODE && imported.nodeType === Node.ELEMENT_NODE && imageMap) {
+      mapCloneImagesToSource(child, imported, imageMap);
+    }
+    fragment.appendChild(imported);
+  }
+  return fragment;
+}
+function flattenShadowTrees(liveRoot, cloneRoot, imageMap) {
+  const liveChildren = Array.from(liveRoot.children);
+  const cloneChildren = Array.from(cloneRoot.children);
+  const count = Math.min(liveChildren.length, cloneChildren.length);
+  for (let i = 0; i < count; i += 1) {
+    flattenShadowTrees(liveChildren[i], cloneChildren[i], imageMap);
+  }
+  const shadowRoot = liveRoot.shadowRoot;
+  if (!shadowRoot || isExtensionOverlayElement(liveRoot) || shadowRootLooksUnsafe(shadowRoot)) {
+    return;
+  }
+  const fragment = cloneShadowFragment(shadowRoot, cloneRoot.ownerDocument || document, imageMap);
+  if (!fragment.hasChildNodes()) {
+    return;
+  }
+  const slots = Array.from(fragment.querySelectorAll("slot"));
+  if (slots.length > 0) {
+    const lightNodes = Array.from(cloneRoot.childNodes);
+    for (const slot of slots) {
+      const slotName = slot.getAttribute("name");
+      const assigned = lightNodes.filter((node) => {
+        if (node.nodeType !== Node.ELEMENT_NODE) {
+          return !slotName;
+        }
+        const attr = node.getAttribute("slot");
+        return slotName ? attr === slotName : !attr;
+      });
+      const replacement = (cloneRoot.ownerDocument || document).createDocumentFragment();
+      for (const node of assigned) {
+        replacement.appendChild(node);
+      }
+      if (replacement.hasChildNodes()) {
+        slot.replaceWith(replacement);
+      } else {
+        const fallback = (cloneRoot.ownerDocument || document).createDocumentFragment();
+        while (slot.firstChild) {
+          fallback.appendChild(slot.firstChild);
+        }
+        slot.replaceWith(fallback);
+      }
+    }
+    cloneRoot.replaceChildren(fragment);
+    return;
+  }
+  cloneRoot.appendChild(fragment);
+}
+function collectTfViewerTables(value, entries, keyHint, depth = 0) {
+  if (!value || depth > 5) {
+    return;
+  }
+  if (typeof value === "string") {
+    if (/<table\b/i.test(value)) {
+      entries.push({ id: keyHint, html: value });
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectTfViewerTables(item, entries, keyHint, depth + 1);
+    }
+    return;
+  }
+  if (typeof value === "object") {
+    const record = value;
+    const entryId = typeof record.id === "string" && record.id.trim() ? record.id.trim() : keyHint;
+    let foundDirect = false;
+    for (const field of ["html", "tableHtml", "tableHTML", "table", "content", "markup", "body"]) {
+      const candidate = record[field];
+      if (typeof candidate === "string" && /<table\b/i.test(candidate)) {
+        entries.push({ id: entryId, html: candidate });
+        foundDirect = true;
+        break;
+      }
+    }
+    if (foundDirect) {
+      return;
+    }
+    for (const [k, v] of Object.entries(record)) {
+      collectTfViewerTables(v, entries, k, depth + 1);
+    }
+  }
+}
+function readTfViewerDataFromPage(doc) {
+  const win = window;
+  if (win.tandf?.tfviewerdata) {
+    return win.tandf.tfviewerdata;
+  }
+  for (const script of Array.from(doc.querySelectorAll("script"))) {
+    const text = script.textContent || "";
+    if (!text.includes("tfviewerdata")) {
+      continue;
+    }
+    const match = text.match(/tfviewerdata\s*(?:=|:)\s*(\{[\s\S]*?\})\s*(?:;|,|\n|$)/);
+    if (!match?.[1]) {
+      continue;
+    }
+    try {
+      return JSON.parse(match[1]);
+    } catch {
+    }
+  }
+  return null;
+}
+function injectTfViewerTables(clone, doc) {
+  const tfData = readTfViewerDataFromPage(doc);
+  if (!tfData) {
+    return;
+  }
+  const entries = [];
+  collectTfViewerTables(tfData, entries);
+  if (entries.length === 0) {
+    return;
+  }
+  const parser = new DOMParser();
+  const seenTables = /* @__PURE__ */ new Set();
+  const unplaced = [];
+  for (const entry of entries) {
+    const parsedDoc = parser.parseFromString(entry.html, "text/html");
+    for (const bad of Array.from(parsedDoc.querySelectorAll("script, iframe, object, embed"))) {
+      bad.remove();
+    }
+    const tables = Array.from(parsedDoc.querySelectorAll("table"));
+    if (tables.length === 0) {
+      continue;
+    }
+    for (const table of tables) {
+      const sig = (table.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200);
+      if (sig && seenTables.has(sig)) {
+        continue;
+      }
+      if (sig) {
+        seenTables.add(sig);
+      }
+      const imported = (clone.ownerDocument || doc).importNode(table, true);
+      let placed = false;
+      if (entry.id) {
+        const safeId = entry.id.replace(/["\\]/g, "\\$&");
+        const target = clone.querySelector(`[id="${safeId}"]`) || clone.querySelector(`[data-table-id="${safeId}"]`) || clone.querySelector(`[data-id="${safeId}"]`);
+        if (target && !target.querySelector("table")) {
+          target.appendChild(imported);
+          placed = true;
+        }
+      }
+      if (!placed) {
+        unplaced.push(imported);
+      }
+    }
+  }
+  if (unplaced.length > 0) {
+    const container = clone.querySelector("article, main, .hlFld-Fulltext, .article-body, .article__body, body") || clone;
+    const section = (clone.ownerDocument || doc).createElement("section");
+    section.setAttribute("data-mdtero-tfviewerdata", "true");
+    for (const table of unplaced) {
+      section.appendChild(table);
+    }
+    container.appendChild(section);
+  }
+}
+function stripFormsAndExtensionOverlays(clone) {
+  const hasPasswordInput = Boolean(clone.querySelector('input[type="password"]'));
+  const hasArticleContainer = Boolean(
+    clone.querySelector("article, main, .c-article-body, .article__body, .article-body, .hlFld-Fulltext, .ltx_document")
+  );
+  const preserveLoginForm = hasPasswordInput && !hasArticleContainer;
+  for (const node of Array.from(clone.querySelectorAll("*"))) {
+    if (!node.isConnected) {
+      continue;
+    }
+    const tag = node.tagName.toLowerCase();
+    if (!preserveLoginForm) {
+      if (tag === "input") {
+        node.remove();
+        continue;
+      }
+      if (tag === "form" && !node.querySelector("article, main, .c-article-body, .article__body, .article-body, .hlFld-Fulltext, .ltx_document")) {
+        node.remove();
+        continue;
+      }
+    }
+    if (isExtensionOverlayElement(node)) {
+      node.remove();
+    }
+  }
+}
+function promoteLazyImages(clone) {
+  for (const el of Array.from(clone.querySelectorAll("img, source"))) {
+    const currentSrc = (el.getAttribute("src") || "").trim();
+    const isTinyGifSpacer = currentSrc.toLowerCase().startsWith("data:image/gif") && currentSrc.length < 512;
+    if (!currentSrc || isTinyGifSpacer || currentSrc === "about:blank") {
+      const lazy = (el.getAttribute("data-src") || el.getAttribute("data-original") || "").trim();
+      if (lazy) {
+        el.setAttribute("src", lazy);
+      }
+    }
+  }
+}
+function resolveRelativeUrls(clone, baseUri) {
+  for (const el of Array.from(clone.querySelectorAll("[src], [href]"))) {
+    for (const attr of ["src", "href"]) {
+      const raw = el.getAttribute(attr);
+      if (raw === null) {
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.startsWith("#")) {
+        continue;
+      }
+      if (/^(?:javascript|vbscript|data|mailto|tel|blob):/i.test(trimmed)) {
+        continue;
+      }
+      try {
+        el.setAttribute(attr, new URL(trimmed, baseUri).href);
+      } catch {
+      }
+    }
+  }
+}
+var ARTICLE_FIGURE_CONTAINER_SELECTORS = [
+  "figure",
+  ".figure",
+  ".figureView",
+  ".html-fig-wrap",
+  "article",
+  "main",
+  ".c-article-body",
+  ".article__body",
+  ".hlFld-Fulltext"
+];
+var ARTICLE_FIGURE_IMAGE_SELECTOR = ARTICLE_FIGURE_CONTAINER_SELECTORS.map(
+  (selector) => `${selector} img`
+).join(", ");
+var MAX_INLINE_FIGURE_EDGE_PX = 1800;
+var PNG_TO_JPEG_FALLBACK_THRESHOLD = 4e5;
+var MAX_INLINE_FIGURE_BYTES = Math.floor(1.2 * 1024 * 1024);
+var MAX_TOTAL_INLINE_FIGURES_BYTES = 8 * 1024 * 1024;
+var INLINE_IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=\s]+$/i;
+function inlineLoadedArticleFigures(sourceDoc, clonedRoot, liveImageMap) {
+  if (typeof sourceDoc.createElement !== "function") {
+    return;
+  }
+  const clonedImages = Array.from(clonedRoot.querySelectorAll(ARTICLE_FIGURE_IMAGE_SELECTOR));
+  if (clonedImages.length === 0) {
+    return;
+  }
+  const fallbackSourceImages = liveImageMap ? [] : Array.from(sourceDoc.querySelectorAll(ARTICLE_FIGURE_IMAGE_SELECTOR));
+  let fallbackIndex = 0;
+  let totalInlinedBytes = 0;
+  for (const clonedImg of clonedImages) {
+    const liveImg = liveImageMap?.get(clonedImg) ?? (fallbackIndex < fallbackSourceImages.length ? fallbackSourceImages[fallbackIndex++] : null);
+    if (!liveImg) {
+      continue;
+    }
+    const clonedSrc = (clonedImg.getAttribute("src") || "").trim().toLowerCase();
+    const liveSrc = (liveImg.currentSrc || liveImg.getAttribute("src") || "").trim().toLowerCase();
+    if (!clonedSrc || clonedSrc.startsWith("data:") || clonedSrc.startsWith("chrome-extension:") || liveSrc.startsWith("data:") || liveSrc.startsWith("chrome-extension:")) {
+      continue;
+    }
+    const naturalWidth = Number(liveImg.naturalWidth || 0);
+    const naturalHeight = Number(liveImg.naturalHeight || 0);
+    if (!liveImg.complete || naturalWidth < 64 || naturalHeight < 64) {
+      continue;
+    }
+    const maxEdge = Math.max(naturalWidth, naturalHeight);
+    const scale = maxEdge > MAX_INLINE_FIGURE_EDGE_PX ? MAX_INLINE_FIGURE_EDGE_PX / maxEdge : 1;
+    const targetWidth = Math.max(1, Math.round(naturalWidth * scale));
+    const targetHeight = Math.max(1, Math.round(naturalHeight * scale));
+    const canvas = sourceDoc.createElement("canvas");
+    const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+    if (!ctx) {
+      return;
+    }
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    try {
+      ctx.drawImage(liveImg, 0, 0, targetWidth, targetHeight);
+      let dataUrl = canvas.toDataURL("image/png");
+      if (dataUrl.length > PNG_TO_JPEG_FALLBACK_THRESHOLD) {
+        const jpegUrl = canvas.toDataURL("image/jpeg", 0.88);
+        if (jpegUrl && jpegUrl.startsWith("data:image/jpeg") && jpegUrl.length < dataUrl.length) {
+          dataUrl = jpegUrl;
+        }
+      }
+      if (!INLINE_IMAGE_DATA_URL_RE.test(dataUrl)) {
+        continue;
+      }
+      if (dataUrl.length > MAX_INLINE_FIGURE_BYTES || totalInlinedBytes + dataUrl.length > MAX_TOTAL_INLINE_FIGURES_BYTES) {
+        continue;
+      }
+      clonedImg.setAttribute("src", dataUrl);
+      totalInlinedBytes += dataUrl.length;
+    } catch {
+    }
+  }
+}
+function captureNormalizedDomHtml(doc = document) {
+  const root = doc.documentElement;
+  if (!root) {
+    return "";
+  }
+  const clone = root.cloneNode(true);
+  const imageMap = /* @__PURE__ */ new WeakMap();
+  mapCloneImagesToSource(root, clone, imageMap);
+  flattenShadowTrees(root, clone, imageMap);
+  injectTfViewerTables(clone, doc);
+  stripFormsAndExtensionOverlays(clone);
+  promoteLazyImages(clone);
+  resolveRelativeUrls(clone, doc.baseURI || window.location.href);
+  inlineLoadedArticleFigures(doc, clone, imageMap);
+  const doctypePrefix = doc.doctype ? "<!doctype html>\n" : "";
+  return `${doctypePrefix}${clone.outerHTML}`;
+}
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "mdtero.download_epub.request") {
     downloadEpubArtifact(String(message.artifactUrl || "")).then((download) => sendResponse({ ok: true, download })).catch(
@@ -884,17 +1558,19 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       capture: buildPageCaptureResult({
         url: window.location.href,
         title: document.title,
-        html: document.documentElement.outerHTML
+        html: captureNormalizedDomHtml(document),
+        contentType: document.contentType
       })
     });
     return false;
   }
   if (message?.type === "mdtero.capture_current_tab.request") {
-    const html = document.documentElement.outerHTML;
+    const html = captureNormalizedDomHtml(document);
     const capture = buildPageCaptureResult({
       url: window.location.href,
       title: document.title,
-      html
+      html,
+      contentType: document.contentType
     });
     const xmlCandidates = extractXmlCandidateUrls({
       html,

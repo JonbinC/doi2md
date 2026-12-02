@@ -16,5 +16,12 @@ describe("isSupportedPaperPage", () => {
     expect(isSupportedPaperPage("https://ieeexplore.ieee.org/document/1234567")).toBe(true);
     expect(isSupportedPaperPage("https://www.mdpi.com/1996-1073/17/23/5965")).toBe(true);
     expect(isSupportedPaperPage("https://www.techrxiv.org/users/123/articles/456-demo")).toBe(true);
+    expect(isSupportedPaperPage("https://www.sciencedirect.com/science/article/abs/pii/S036054422600294X")).toBe(true);
+  });
+
+  it("recognizes institutional proxy and CARSI paper tabs", () => {
+    expect(isSupportedPaperPage("https://www-sciencedirect-com.ezproxy.example.edu/science/article/pii/S036054422600294X")).toBe(true);
+    expect(isSupportedPaperPage("https://www.sciencedirect.com.e1.carsi.edu.cn/science/article/pii/S036054422600294X")).toBe(true);
+    expect(isSupportedPaperPage("https://webvpn.example.edu.cn/https/77726476706e69737468656265737421/doi/10.1021/demo")).toBe(true);
   });
 });

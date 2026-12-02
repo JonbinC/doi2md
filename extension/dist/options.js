@@ -52,6 +52,9 @@ function buildFulltextUploadBody(params) {
   if (params.sourceInput) {
     body.set("source_input", params.sourceInput);
   }
+  if (params.sourceUrl) {
+    body.set("source_url", params.sourceUrl);
+  }
   if (params.artifactKind) {
     body.set("artifact_kind", params.artifactKind);
   }
@@ -192,21 +195,18 @@ function createApiClient(getSettings) {
       }, { requireAuth: true }).then((response) => response.json());
     },
     createUploadedParseTask(payload) {
-      const body = new FormData();
       const upload = payload.paperFile ?? payload.xmlFile;
       if (!upload) {
         throw new Error("No file was provided for upload.");
       }
-      body.set("paper_file", upload, payload.filename ?? "paper.fulltext");
-      if (payload.sourceDoi) {
-        body.set("source_doi", payload.sourceDoi);
-      }
-      if (payload.sourceInput) {
-        body.set("source_input", payload.sourceInput);
-      }
-      if (payload.artifactKind) {
-        body.set("artifact_kind", payload.artifactKind);
-      }
+      const body = buildFulltextUploadBody({
+        file: upload,
+        filename: payload.filename ?? "paper.fulltext",
+        sourceDoi: payload.sourceDoi,
+        sourceInput: payload.sourceInput,
+        sourceUrl: payload.sourceUrl,
+        artifactKind: payload.artifactKind
+      });
       return request("/api/v1/tasks/upload", {
         method: "POST",
         body
@@ -218,6 +218,7 @@ function createApiClient(getSettings) {
         filename: payload.filename ?? "paper.fulltext",
         sourceDoi: payload.sourceDoi,
         sourceInput: payload.sourceInput,
+        sourceUrl: payload.sourceUrl,
         artifactKind: payload.artifactKind
       });
       return request("/api/v1/tasks/upload", {
@@ -656,7 +657,7 @@ async function refreshHistory() {
               triggerBlobDownload(result.blob, result.filename);
               dlBtn.textContent = formatArtifactActionLabel(key);
             } catch (err) {
-              renderHistoryNotice(`${copyFor(uiLanguage).downloadFailed} ${err.message}`, "#b91c1c");
+              renderHistoryNotice(`${copyFor(uiLanguage).downloadFailed} ${err.message}`, "var(--danger)");
               dlBtn.textContent = formatArtifactActionLabel(key);
             }
           });
@@ -675,7 +676,7 @@ async function refreshHistory() {
     }
   } catch (error) {
     const errorPrefix = copy.historyError;
-    renderHistoryNotice(`${errorPrefix}${error.message}`, "#f44336");
+    renderHistoryNotice(`${errorPrefix}${error.message}`, "var(--danger)");
   }
 }
 function updateConnectionPill(isSignedIn) {
