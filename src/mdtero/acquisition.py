@@ -50,6 +50,10 @@ CURL_CFFI_IMPERSONATION_PROFILES = (
     "safari184",
     "chrome",
 )
+MAX_ACQUISITION_REDIRECTS = 10
+_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+_ELSEVIER_CREDENTIAL_HEADERS = frozenset({"x-els-apikey", "x-els-insttoken"})
+_WILEY_CREDENTIAL_HEADERS = frozenset({"wiley-tdm-client-token"})
 
 
 @dataclass
@@ -450,14 +454,58 @@ def curl_cffi_available() -> bool:
     return True
 
 
+def _is_exact_https_api_url(url: str, expected_host: str) -> bool:
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and (parts.hostname or "").lower() == expected_host
+        and parts.port in (None, 443)
+        and parts.username is None
+        and parts.password is None
+    )
+
+
+def _same_host_and_secure_scheme(prev_url: str, next_url: str) -> bool:
+    try:
+        prev = urllib.parse.urlsplit(str(prev_url or ""))
+        nxt = urllib.parse.urlsplit(str(next_url or ""))
+    except ValueError:
+        return False
+    prev_host = (prev.hostname or "").lower()
+    next_host = (nxt.hostname or "").lower()
+    if not prev_host or prev_host != next_host:
+        return False
+    if prev.scheme.lower() == "https" and nxt.scheme.lower() != "https":
+        return False
+    return True
+
+
+def _sanitize_headers_for_hop(url: str, headers: dict[str, str], *, crossed_host: bool = False) -> dict[str, str]:
+    keep_elsevier = (not crossed_host) and _is_exact_https_api_url(url, "api.elsevier.com")
+    keep_wiley = (not crossed_host) and _is_exact_https_api_url(url, "api.wiley.com")
+    filtered: dict[str, str] = {}
+    for key, value in headers.items():
+        lowered = key.lower()
+        if lowered in _ELSEVIER_CREDENTIAL_HEADERS and not keep_elsevier:
+            continue
+        if lowered in _WILEY_CREDENTIAL_HEADERS and not keep_wiley:
+            continue
+        if lowered == "cookie" and crossed_host:
+            continue
+        filtered[key] = value
+    return filtered
+
+
 def _credential_headers(route: dict[str, Any], candidate: dict[str, str], url: str, *, config: Any | None) -> dict[str, str]:
     headers: dict[str, str] = {}
-    host = urllib.parse.urlparse(url).netloc.lower()
-    if host == "api.elsevier.com":
+    if _is_exact_https_api_url(url, "api.elsevier.com"):
         key = _elsevier_api_key(config)
         if key:
             headers["X-ELS-APIKey"] = key
-    if host == "api.wiley.com":
+    if _is_exact_https_api_url(url, "api.wiley.com"):
         token = _wiley_tdm_token(config)
         if token:
             headers["Wiley-TDM-Client-Token"] = token
@@ -645,6 +693,57 @@ def _direct_artifact_kind_from_url(url: str) -> str:
     return ""
 
 
+def _curl_cffi_get_with_redirects(
+    session: Any,
+    url: str,
+    *,
+    artifact_kind: str,
+    timeout: float,
+    referer: str | None = None,
+    extra_headers: dict[str, str] | None = None,
+    proxy_url: str | None = None,
+) -> tuple[Any, str, bool]:
+    current_url = url
+    crossed_host = False
+    request_kwargs: dict[str, Any] = {}
+    if proxy_url:
+        request_kwargs["proxies"] = {"http": proxy_url, "https": proxy_url}
+    base_headers = _fetch_headers(url=url, artifact_kind=artifact_kind, referer=referer, extra_headers=extra_headers)
+    for _redirect_count in range(MAX_ACQUISITION_REDIRECTS + 1):
+        if crossed_host:
+            cookies = getattr(session, "cookies", None)
+            if cookies is not None and hasattr(cookies, "clear"):
+                cookies.clear()
+        hop_headers = _sanitize_headers_for_hop(current_url, base_headers, crossed_host=crossed_host)
+        response = session.get(
+            current_url,
+            timeout=timeout,
+            allow_redirects=False,
+            headers=hop_headers,
+            **request_kwargs,
+        )
+        if response.status_code not in _REDIRECT_STATUS_CODES:
+            return response, current_url, crossed_host
+        location = response.headers.get("location")
+        if not location:
+            return response, current_url, crossed_host
+        next_url = urllib.parse.urljoin(str(getattr(response, "url", None) or current_url), str(location))
+        if not URL_PATTERN.match(next_url):
+            raise AcquisitionError(
+                "client_curl_cffi_invalid_redirect",
+                "Redirect target used an unsupported URL scheme.",
+                diagnostics={"url": current_url, "next_url": next_url},
+            )
+        if not _same_host_and_secure_scheme(current_url, next_url):
+            crossed_host = True
+        current_url = next_url
+    raise AcquisitionError(
+        "client_acquisition_too_many_redirects",
+        "Acquisition exceeded the maximum redirect count.",
+        diagnostics={"url": url},
+    )
+
+
 def _fetch_with_curl_cffi(url: str, *, artifact_kind: str, timeout: float, extra_headers: dict[str, str] | None = None, config: Any | None = None) -> AcquiredArtifact:
     try:
         from curl_cffi import requests as curl_requests
@@ -659,23 +758,21 @@ def _fetch_with_curl_cffi(url: str, *, artifact_kind: str, timeout: float, extra
     for profile in CURL_CFFI_IMPERSONATION_PROFILES:
         try:
             with curl_requests.Session(impersonate=profile) as session:
-                request_kwargs: dict[str, Any] = {}
-                if proxy_url:
-                    request_kwargs["proxies"] = {"http": proxy_url, "https": proxy_url}
-                response = session.get(
+                response, final_url, crossed_host = _curl_cffi_get_with_redirects(
+                    session,
                     url,
+                    artifact_kind=artifact_kind,
                     timeout=timeout,
-                    allow_redirects=True,
-                    headers=_fetch_headers(url=url, artifact_kind=artifact_kind, extra_headers=extra_headers),
-                    **request_kwargs,
+                    extra_headers=extra_headers,
+                    proxy_url=proxy_url,
                 )
                 response = _follow_meta_refresh_once(
                     session,
                     response,
-                    base_url=url,
+                    base_url=final_url,
                     timeout=timeout,
                     artifact_kind=artifact_kind,
-                    extra_headers=extra_headers,
+                    extra_headers=None if crossed_host else extra_headers,
                     proxy_url=proxy_url,
                 )
         except Exception as exc:
@@ -693,10 +790,42 @@ def _fetch_with_curl_cffi(url: str, *, artifact_kind: str, timeout: float, extra
 
 
 def _fetch_with_httpx(url: str, *, artifact_kind: str, timeout: float, extra_headers: dict[str, str] | None = None, config: Any | None = None) -> AcquiredArtifact:
+    current_url = url
+    crossed_host = False
+    base_headers = _fetch_headers(url=url, artifact_kind=artifact_kind, extra_headers=extra_headers)
     try:
         proxy_settings = proxy_settings_from_config(config)
-        with httpx.Client(timeout=timeout, follow_redirects=True, headers=_fetch_headers(url=url, artifact_kind=artifact_kind, extra_headers=extra_headers), **proxy_settings.httpx_kwargs) as client:
-            response = client.get(url)
+        with httpx.Client(timeout=timeout, follow_redirects=False, **proxy_settings.httpx_kwargs) as client:
+            for _redirect_count in range(MAX_ACQUISITION_REDIRECTS + 1):
+                if crossed_host:
+                    cookies = getattr(client, "cookies", None)
+                    if cookies is not None and hasattr(cookies, "clear"):
+                        cookies.clear()
+                hop_headers = _sanitize_headers_for_hop(current_url, base_headers, crossed_host=crossed_host)
+                response = client.get(current_url, headers=hop_headers)
+                if response.status_code not in _REDIRECT_STATUS_CODES:
+                    break
+                location = response.headers.get("location")
+                if not location:
+                    break
+                next_url = urllib.parse.urljoin(str(getattr(response, "url", None) or current_url), str(location))
+                if not URL_PATTERN.match(next_url):
+                    raise AcquisitionError(
+                        "client_httpx_invalid_redirect",
+                        "Redirect target used an unsupported URL scheme.",
+                        diagnostics={"url": current_url, "next_url": next_url},
+                    )
+                if not _same_host_and_secure_scheme(current_url, next_url):
+                    crossed_host = True
+                current_url = next_url
+            else:
+                raise AcquisitionError(
+                    "client_acquisition_too_many_redirects",
+                    "httpx acquisition exceeded the maximum redirect count.",
+                    diagnostics={"url": url},
+                )
+    except AcquisitionError:
+        raise
     except Exception as exc:
         raise AcquisitionError(
             "client_httpx_request_failed",
@@ -736,16 +865,16 @@ def _follow_meta_refresh_once(session: Any, response: Any, *, base_url: str, tim
     target = urllib.parse.urljoin(base_url, marker.group(1).decode("utf-8", errors="ignore").strip("'\""))
     if not target or urllib.parse.urlparse(target).netloc != urllib.parse.urlparse(base_url).netloc:
         return response
-    request_kwargs: dict[str, Any] = {}
-    if proxy_url:
-        request_kwargs["proxies"] = {"http": proxy_url, "https": proxy_url}
-    return session.get(
+    refreshed, _final_url, _crossed_host = _curl_cffi_get_with_redirects(
+        session,
         target,
+        artifact_kind=artifact_kind,
         timeout=timeout,
-        allow_redirects=True,
-        headers=_fetch_headers(url=target, artifact_kind=artifact_kind, referer=base_url, extra_headers=extra_headers),
-        **request_kwargs,
+        referer=base_url,
+        extra_headers=extra_headers,
+        proxy_url=proxy_url,
     )
+    return refreshed
 
 
 def _write_payload(content: bytes, *, url: str, artifact_kind: str, source: str) -> Path:

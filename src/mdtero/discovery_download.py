@@ -1,4 +1,4 @@
-"""OA-first download fallback chain (paper-search-mcp compatible, Sci-Hub opt-in)."""
+"""OA-first download fallback chain (paper-search-mcp compatible)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from urllib.request import Request, urlopen
 
 from .discovery_http import LocalDiscoveryError, normalize_doi, user_agent
 from .discovery_providers import unpaywall
-from .discovery_providers.scihub import download_pdf as scihub_download
 
 
 def download_with_fallback(
@@ -18,13 +17,8 @@ def download_with_fallback(
     title: str | None = None,
     output_dir: str | Path,
     unpaywall_email: str | None = None,
-    enable_scihub: bool = False,
-    scihub_base_url: str | None = None,
 ) -> dict[str, Any]:
-    """Try direct PDF URL → Unpaywall OA → optional Sci-Hub.
-
-    Sci-Hub is disabled by default and only runs when ``enable_scihub=True``.
-    """
+    """Try direct PDF URL → Unpaywall OA."""
     root = Path(output_dir).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     attempts: list[str] = []
@@ -55,21 +49,6 @@ def download_with_fallback(
     else:
         attempts.append("unpaywall: DOI missing")
 
-    if enable_scihub:
-        identifier = normalized_doi or str(title or "").strip() or direct
-        try:
-            path = scihub_download(
-                identifier,
-                output_dir=root,
-                base_url=scihub_base_url,
-                enabled=True,
-            )
-            return {"status": "ok", "path": path, "via": "scihub", "attempts": attempts}
-        except LocalDiscoveryError as exc:
-            attempts.append(f"scihub: {exc.reason_code}")
-    else:
-        attempts.append("scihub: disabled (default)")
-
     return {
         "status": "failed",
         "path": None,
@@ -78,7 +57,7 @@ def download_with_fallback(
         "reason_code": "oa_download_failed",
         "action_hint": (
             "No lawful OA PDF resolved. Configure Unpaywall email, campus proxy, "
-            "publisher keys, or browser extension handoff. Sci-Hub remains opt-in only."
+            "publisher keys, or browser extension handoff."
         ),
     }
 

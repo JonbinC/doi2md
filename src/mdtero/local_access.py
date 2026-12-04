@@ -8,16 +8,18 @@ user has authenticated.  Headless servers are deliberately left alone.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
 import tarfile
 import tempfile
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .config import MdteroConfig
@@ -171,6 +173,25 @@ def _safe_manifest() -> dict[str, Any]:
     return payload
 
 
+def _validate_archive_member(member: tarfile.TarInfo, extract_root: Path) -> None:
+    if member.issym() or member.islnk():
+        raise RuntimeError("local access release contains a forbidden link member")
+    if not (member.isreg() or member.isdir()):
+        raise RuntimeError("local access release contains an unsupported member type")
+    raw_name = str(member.name or "")
+    posix_path = PurePosixPath(raw_name)
+    if not raw_name or raw_name.startswith(("/", "\\")) or posix_path.is_absolute() or ".." in posix_path.parts:
+        raise RuntimeError("local access release contains an unsafe path")
+    if len(raw_name) >= 2 and raw_name[1] == ":" and raw_name[0].isalpha():
+        raise RuntimeError("local access release contains an unsafe path")
+    resolved_root = extract_root.resolve()
+    destination = (extract_root / raw_name).resolve()
+    if member.isdir() and destination == resolved_root:
+        return
+    if not destination.is_relative_to(resolved_root) or destination == resolved_root:
+        raise RuntimeError("local access release contains an unsafe path")
+
+
 def _download_binary(manifest: dict[str, Any], target: Path) -> Path:
     key = _platform_key()
     if not key:
@@ -181,24 +202,26 @@ def _download_binary(manifest: dict[str, Any], target: Path) -> Path:
         raise RuntimeError("local access release has no secure platform artifact")
     checksums = manifest.get("sha256") if isinstance(manifest.get("sha256"), dict) else {}
     expected_hash = str(checksums.get(key) or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+        raise RuntimeError("local access release is missing a valid sha256 checksum")
     with tempfile.TemporaryDirectory(prefix="mdtero-relay-") as temp_dir:
         archive_path = Path(temp_dir) / "relay.tgz"
         request = urllib.request.Request(url, headers={"User-Agent": "mdtero-cli-local-access"})
         with urllib.request.urlopen(request, timeout=120) as response, archive_path.open("wb") as handle:
             shutil.copyfileobj(response, handle)
-        if expected_hash:
-            digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
-            if digest != expected_hash:
-                raise RuntimeError("local access release checksum mismatch")
+        digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        if digest != expected_hash:
+            raise RuntimeError("local access release checksum mismatch")
         extract_root = Path(temp_dir) / "extract"
         extract_root.mkdir()
         with tarfile.open(archive_path, mode="r:gz") as archive:
             members = archive.getmembers()
             for member in members:
-                destination = (extract_root / member.name).resolve()
-                if not str(destination).startswith(str(extract_root.resolve()) + os.sep):
-                    raise RuntimeError("local access release contains an unsafe path")
-            archive.extractall(extract_root)
+                _validate_archive_member(member, extract_root)
+            if "filter" in inspect.signature(archive.extractall).parameters:
+                archive.extractall(extract_root, filter="data")
+            else:
+                archive.extractall(extract_root)
         binary_name = "mdtero-relay.exe" if platform.system().lower() == "windows" else RELAY_BINARY_NAME
         source = next((path for path in extract_root.rglob(binary_name) if path.is_file()), None)
         if source is None:

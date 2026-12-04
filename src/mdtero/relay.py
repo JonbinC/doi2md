@@ -28,30 +28,72 @@ DEFAULT_RECONNECT_SECONDS = 5.0
 MAX_RELAY_REDIRECTS = 10
 _REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 ELSEVIER_API_HOST = "api.elsevier.com"
+WILEY_API_HOST = "api.wiley.com"
 ELSEVIER_CREDENTIAL_HEADERS = frozenset({"x-els-apikey", "x-els-insttoken"})
+WILEY_CREDENTIAL_HEADERS = frozenset({"wiley-tdm-client-token"})
 
 
-def _is_elsevier_api_url(url: str) -> bool:
+def _is_exact_https_api_url(url: str, expected_host: str) -> bool:
     try:
         parts = urlsplit(str(url or ""))
         return (
-            parts.scheme == "https" and (parts.hostname or "").lower() == ELSEVIER_API_HOST
+            parts.scheme == "https" and (parts.hostname or "").lower() == expected_host
             and parts.port in (None, 443) and parts.username is None and parts.password is None
         )
     except ValueError:
         return False
 
 
-def headers_for_url(url: str, headers: dict[str, str]) -> dict[str, str]:
+def _is_elsevier_api_url(url: str) -> bool:
+    return _is_exact_https_api_url(url, ELSEVIER_API_HOST)
+
+
+def _is_wiley_api_url(url: str) -> bool:
+    return _is_exact_https_api_url(url, WILEY_API_HOST)
+
+
+def _same_host_and_secure_scheme(prev_url: str, next_url: str) -> bool:
+    try:
+        prev = urlsplit(str(prev_url or ""))
+        nxt = urlsplit(str(next_url or ""))
+    except ValueError:
+        return False
+    prev_host = (prev.hostname or "").lower()
+    next_host = (nxt.hostname or "").lower()
+    if not prev_host or prev_host != next_host:
+        return False
+    if prev.scheme.lower() == "https" and nxt.scheme.lower() != "https":
+        return False
+    return True
+
+
+def headers_for_url(
+    url: str,
+    headers: dict[str, str],
+    *,
+    crossed_host: bool = False,
+) -> dict[str, str]:
     """Return headers safe to send to ``url``.
 
     Elsevier credentials (X-ELS-APIKey / X-ELS-Insttoken) are only ever sent to
-    https://api.elsevier.com; they are dropped for any other host, including
-    cross-host redirect targets. Never log the returned values.
+    https://api.elsevier.com, Wiley TDM credentials (Wiley-TDM-Client-Token)
+    are only ever sent to https://api.wiley.com, and Cookie headers are dropped
+    after any cross-host redirect or HTTPS->HTTP downgrade. Never log the
+    returned values.
     """
-    if _is_elsevier_api_url(url):
-        return dict(headers)
-    return {key: value for key, value in headers.items() if key.lower() not in ELSEVIER_CREDENTIAL_HEADERS}
+    keep_elsevier = (not crossed_host) and _is_elsevier_api_url(url)
+    keep_wiley = (not crossed_host) and _is_wiley_api_url(url)
+    filtered: dict[str, str] = {}
+    for key, value in headers.items():
+        lowered = key.lower()
+        if lowered in ELSEVIER_CREDENTIAL_HEADERS and not keep_elsevier:
+            continue
+        if lowered in WILEY_CREDENTIAL_HEADERS and not keep_wiley:
+            continue
+        if lowered == "cookie" and crossed_host:
+            continue
+        filtered[key] = value
+    return filtered
 
 
 def relay_ws_url(api_base_url: str) -> str:
@@ -87,6 +129,7 @@ async def execute_relay_fetch(
 ) -> dict[str, Any]:
     current_url = str(url or "").strip()
     current_method = method
+    crossed_host = False
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             for _redirect_count in range(MAX_RELAY_REDIRECTS + 1):
@@ -96,13 +139,21 @@ async def execute_relay_fetch(
                         "error": "Relay fetch is limited to approved research publisher domains over HTTP/HTTPS.",
                         "reason_code": reason_code,
                     }
-                response = await client.request(current_method, current_url, headers=headers_for_url(current_url, headers))
+                if crossed_host and hasattr(client, "cookies") and getattr(client, "cookies", None) is not None:
+                    client.cookies.clear()
+                response = await client.request(
+                    current_method,
+                    current_url,
+                    headers=headers_for_url(current_url, headers, crossed_host=crossed_host),
+                )
                 if response.status_code not in _REDIRECT_STATUS_CODES:
                     break
                 location = response.headers.get("location")
                 if not location:
                     break
                 next_url = urljoin(str(response.url), location)
+                if not _same_host_and_secure_scheme(current_url, next_url):
+                    crossed_host = True
                 if response.status_code == 303 or (response.status_code in {301, 302} and current_method != "HEAD"):
                     current_method = "GET"
                 current_url = next_url
