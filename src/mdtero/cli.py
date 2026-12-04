@@ -189,13 +189,6 @@ def build_parser() -> argparse.ArgumentParser:
     academic_config.add_argument("--zenodo-token", help="Optional Zenodo access token.")
     academic_config.add_argument("--ieee-key", help="Optional IEEE Xplore API key (enables IEEE search).")
     academic_config.add_argument("--acm-key", help="Optional ACM DL API key (enables ACM search).")
-    academic_config.add_argument(
-        "--enable-scihub",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Opt-in Sci-Hub download fallback (default: disabled). Never used for discover search.",
-    )
-    academic_config.add_argument("--scihub-base-url", help="Optional Sci-Hub mirror URL when Sci-Hub is enabled.")
     academic_config.add_argument("--json", action="store_true", help="Print a machine-readable safe summary without echoing secrets.")
     zotero_config = _cmd(config_sub, "zotero", "Configure Zotero library credentials.", cmd_config_zotero)
     zotero_config.add_argument("--library-id")
@@ -212,7 +205,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--require-campus-proxy",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Require AS786/Jisc/Nottingham outlet verification before local discovery or acquisition.",
+        help="Require campus egress outlet verification before local discovery or acquisition.",
     )
     proxy_config.add_argument("--clear", action="store_true", help="Clear saved proxy settings from config.json.")
     proxy_config.add_argument("--json", action="store_true", help="Print a machine-readable safe summary.")
@@ -308,7 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
     discover.add_argument(
         "--sources",
         default="openalex",
-        help="Local providers: openalex (default), free_core (broader fan-out), all, or comma list (arxiv,pubmed,crossref,...). Sci-Hub is never a search source.",
+        help="Local providers: openalex (default), free_core (broader fan-out), all, or comma list (arxiv,pubmed,crossref,...).",
     )
     discover.add_argument(
         "--enrich",
@@ -924,48 +917,65 @@ def _cmd_setup_json(_args: argparse.Namespace) -> int:
     api_key_arg = getattr(_args, "api_key", None)
     auth_mode = "existing"
     saved_config = False
+    existing_non_tty_hint: str | None = None
     if api_key_arg is not None:
         prompt_console = Console(stderr=True)
         raw_key = api_key_arg
         if api_key_arg == API_KEY_PROMPT_SENTINEL:
             if not sys.stdin.isatty():
+                if cfg.is_authenticated:
+                    existing_non_tty_hint = (
+                        f"Existing Mdtero credentials from {cfg.api_key_source} are already active; "
+                        "skipped the interactive API-key prompt in non-TTY mode."
+                    )
+                else:
+                    payload = _setup_summary_payload(cfg, auth_mode="api_key", headless=True, saved_config=False)
+                    payload.update(
+                        {
+                            "status": "failed",
+                            "reason_code": "api_key_prompt_requires_tty",
+                            "action_hint": (
+                                "Cannot prompt for an API key without an interactive TTY. "
+                                "Run `MDTERO_API_KEY=<key> mdtero setup --json`, run `mdtero setup --api-key --json` "
+                                "in an interactive terminal, or run `mdtero login` on a workstation."
+                            ),
+                            "next_commands": [
+                                "MDTERO_API_KEY=<key> mdtero setup --json",
+                                "mdtero login",
+                                "mdtero doctor --json",
+                            ],
+                        }
+                    )
+                    print(json.dumps(redact_sensitive_payload(payload), indent=2, ensure_ascii=False))
+                    return 2
+            else:
+                raw_key = Prompt.ask("Paste Mdtero API key", password=True, console=prompt_console)
+        if existing_non_tty_hint is None:
+            key = _normalize_api_key_arg(str(raw_key or ""), console=prompt_console)
+            if not key:
+                payload = _setup_summary_payload(cfg, auth_mode="api_key", headless=True, saved_config=False)
+                payload.update({"status": "failed", "reason_code": "api_key_empty", "action_hint": "Rerun `mdtero setup --api-key --json` and paste a non-empty Mdtero API key."})
+                print(json.dumps(redact_sensitive_payload(payload), indent=2, ensure_ascii=False))
+                return 2
+            cfg.api_key = key
+            remote = _doctor_remote_auth(cfg)
+            if remote.get("status") != "ok":
+                cfg.api_key = None
                 payload = _setup_summary_payload(cfg, auth_mode="api_key", headless=True, saved_config=False)
                 payload.update(
                     {
                         "status": "failed",
-                        "reason_code": "api_key_prompt_requires_tty",
-                        "action_hint": AUTH_MISSING_ACTION_HINT,
-                        "next_commands": list(AUTH_MISSING_NEXT_COMMANDS),
+                        "reason_code": str(remote.get("reason_code") or remote.get("error_code") or "authentication_failed"),
+                        "action_hint": str(remote.get("action_hint") or AUTH_MISSING_ACTION_HINT),
+                        "remote_auth": remote,
+                        "next_commands": list(AUTH_REPAIR_NEXT_COMMANDS),
                     }
                 )
                 print(json.dumps(redact_sensitive_payload(payload), indent=2, ensure_ascii=False))
-                return 2
-            raw_key = Prompt.ask("Paste Mdtero API key", password=True, console=prompt_console)
-        key = _normalize_api_key_arg(str(raw_key or ""), console=prompt_console)
-        if not key:
-            payload = _setup_summary_payload(cfg, auth_mode="api_key", headless=True, saved_config=False)
-            payload.update({"status": "failed", "reason_code": "api_key_empty", "action_hint": "Rerun `mdtero setup --api-key --json` and paste a non-empty Mdtero API key."})
-            print(json.dumps(redact_sensitive_payload(payload), indent=2, ensure_ascii=False))
-            return 2
-        cfg.api_key = key
-        remote = _doctor_remote_auth(cfg)
-        if remote.get("status") != "ok":
-            cfg.api_key = None
-            payload = _setup_summary_payload(cfg, auth_mode="api_key", headless=True, saved_config=False)
-            payload.update(
-                {
-                    "status": "failed",
-                    "reason_code": str(remote.get("reason_code") or remote.get("error_code") or "authentication_failed"),
-                    "action_hint": str(remote.get("action_hint") or AUTH_MISSING_ACTION_HINT),
-                    "remote_auth": remote,
-                    "next_commands": list(AUTH_REPAIR_NEXT_COMMANDS),
-                }
-            )
-            print(json.dumps(redact_sensitive_payload(payload), indent=2, ensure_ascii=False))
-            return 1
-        save_config(cfg)
-        auth_mode = "api_key"
-        saved_config = True
+                return 1
+            save_config(cfg)
+            auth_mode = "api_key"
+            saved_config = True
     elif not cfg.is_authenticated:
         payload = _setup_summary_payload(cfg, auth_mode="missing", headless=False, saved_config=False)
         payload.update({
@@ -984,6 +994,9 @@ def _cmd_setup_json(_args: argparse.Namespace) -> int:
         saved_config=saved_config,
         local_access=local_access,
     )
+    if existing_non_tty_hint is not None:
+        payload["status"] = "ok"
+        payload["action_hint"] = existing_non_tty_hint
     print(json.dumps(redact_sensitive_payload(payload), indent=2, ensure_ascii=False))
     return 0
 
@@ -1505,7 +1518,6 @@ def _doctor_payload(
             "semantic_scholar_api_key": bool((cfg.academic.semantic_scholar_api_key or "").strip()),
             "unpaywall_email": bool((cfg.academic.unpaywall_email or "").strip()),
             "core_api_key": bool((cfg.academic.core_api_key or "").strip()),
-            "enable_scihub": bool(getattr(cfg.academic, "enable_scihub", False)),
             "keys_optional": True,
             "discover_source": "auto_openalex",
             "discovery_providers": "openalex",
@@ -1763,7 +1775,7 @@ def _proxy_config_payload(cfg: MdteroConfig) -> dict[str, Any]:
         "require_campus_proxy": settings.require_campus_proxy,
         "outlet_check": "required_before_network" if settings.require_campus_proxy else "not_required",
         "action_hint": (
-            "Campus proxy is required; Mdtero will verify AS786/Jisc/Nottingham before discovery or route acquisition."
+            "Campus proxy is required; Mdtero will verify the campus egress outlet before discovery or route acquisition."
             if settings.require_campus_proxy
             else "Proxy is optional. Set MDTERO_PROXY_URL or run `mdtero config proxy --proxy-url <url>` for guarded campus-network paper acquisition."
         ),
@@ -1958,20 +1970,13 @@ def cmd_config_academic(_args: argparse.Namespace) -> int:
         "zenodo_access_token": getattr(_args, "zenodo_token", None),
         "ieee_api_key": getattr(_args, "ieee_key", None),
         "acm_api_key": getattr(_args, "acm_key", None),
-        "scihub_base_url": getattr(_args, "scihub_base_url", None),
     }
     provided = {field: str(value).strip() for field, value in explicit.items() if value is not None and str(value).strip()}
-    if getattr(_args, "enable_scihub", None) is not None:
-        cfg.academic.enable_scihub = bool(_args.enable_scihub)
-        provided["enable_scihub"] = cfg.academic.enable_scihub
     if provided or getattr(_args, "json", False):
         path = config_path()
         if provided:
             for field, value in provided.items():
-                if field == "enable_scihub":
-                    cfg.academic.enable_scihub = bool(value)
-                else:
-                    setattr(cfg.academic, field, value)
+                setattr(cfg.academic, field, value)
             path = save_config(cfg)
         payload = _academic_config_summary(cfg, path=path, saved=bool(provided))
         if getattr(_args, "json", False):
