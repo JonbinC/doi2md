@@ -14,20 +14,8 @@ dependencies = [
   "requests>=2.31",
   "rich>=13.7",
   "socksio>=1.0",
-  "textual>=0.80",
   "websockets>=14",
 ]
-
-[project.optional-dependencies]
-# Local (offline) parser used by Connect full-text conversion. Called in-process;
-# raw publisher HTML is never sent to any server.
-connect-full = ["keyring>=25.7,<27"]
-parse = [
-  "mdtero-parser @ git+https://github.com/JonbinC/mdtero-backend@71b07b8a05be8d888021879c2de7b42e1a1bdc65#subdirectory=packages/mdtero-parser ; python_version >= '3.12'",
-]
-
-[tool.hatch.metadata]
-allow-direct-references = true
 
 [dependency-groups]
 dev = [
@@ -47,14 +35,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mdtero"]
-
-[tool.hatch.build.targets.wheel.force-include]
-"connect/app" = "mdtero/connect/static"
-"connect/agent/worker.mjs" = "mdtero/connect/agent/worker.mjs"
-"connect/agent/package.json" = "mdtero/connect/agent/package.json"
-"connect/agent/package-lock.json" = "mdtero/connect/agent/package-lock.json"
-"connect/agent/README.md" = "mdtero/connect/agent/README.md"
-"connect/agent/THIRD_PARTY_NOTICES.md" = "mdtero/connect/agent/THIRD_PARTY_NOTICES.md"
 
 [tool.pytest.ini_options]
 testpaths = ["tests_py"]

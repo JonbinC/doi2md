@@ -381,7 +381,6 @@ def build_next_step_command_groups() -> list[dict[str, Any]]:
                 "mdtero mcp briefing --json",
                 "mdtero mcp serve",
                 "mdtero agent install --interactive",
-                "mdtero tui",
             ],
         ),
     ]

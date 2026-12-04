@@ -88,7 +88,7 @@ describe("workspace", () => {
   it("keeps the public repo scoped away from the site workspace", () => {
     const repoReadme = readFileSync(resolve("../README.md"), "utf-8");
 
-    expect(repoReadme).toContain("Python/uv CLI, TUI, browser extension, and agent skill bundle");
+    expect(repoReadme).toContain("Python/uv CLI, browser extension, Campus Relay, and agent skill bundle");
     expect(() => readFileSync(resolve("../site/package.json"), "utf-8")).toThrow();
     expect(() => readFileSync(resolve("../site/src/index.html"), "utf-8")).toThrow();
   });
