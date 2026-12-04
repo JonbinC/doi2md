@@ -1,7 +1,7 @@
 """Client-side multi-source academic discovery.
 
 Absorbs paper-search-mcp coverage plus nature-academic-search merge/enrich patterns.
-Keys are optional for most sources. Sci-Hub is download-only and opt-in.
+Keys are optional for most sources.
 Semantic Scholar defaults to strong-ID enrich (not free_core fan-out).
 """
 
@@ -285,7 +285,6 @@ def search_local_discovery(
             "errors": errors or None,
             "key_hints": key_hints or None,
             "server_openalex_attempted": False,
-            "scihub_enabled_for_search": False,
             "semantic_scholar_default_role": "enrich",
             **relevance_meta,
             **enrichment_meta,

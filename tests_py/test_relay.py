@@ -243,6 +243,60 @@ def test_execute_relay_fetch_drops_elsevier_credentials_on_cross_host_redirect()
         assert headers_for_url(url, creds) == {"Accept": "text/xml"}
 
 
+def test_execute_relay_fetch_drops_wiley_token_and_cookie_on_cross_host_redirect():
+    from mdtero.relay import headers_for_url
+
+    sent: list[tuple[str, dict]] = []
+
+    class Redirect:
+        status_code = 302
+        headers = {"location": "https://onlinelibrary.wiley.com/doi/pdfdirect/10.1002/demo"}
+        content = b""
+        url = "https://api.wiley.com/onlinelibrary/tdm/v1/articles/10.1002%2Fdemo"
+
+    class Final:
+        status_code = 200
+        headers = {}
+        content = b"%PDF-1.7"
+        url = "https://onlinelibrary.wiley.com/doi/pdfdirect/10.1002/demo"
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def request(self, method, url, headers):
+            sent.append((url, dict(headers)))
+            return Redirect() if len(sent) == 1 else Final()
+
+    creds = {
+        "Wiley-TDM-Client-Token": "wiley-secret",
+        "Cookie": "session=abc",
+        "Accept": "application/pdf",
+    }
+    with patch("mdtero.relay.httpx.AsyncClient", return_value=FakeClient()):
+        result = asyncio.run(
+            execute_relay_fetch(
+                url="https://api.wiley.com/onlinelibrary/tdm/v1/articles/10.1002%2Fdemo",
+                method="GET",
+                headers=creds,
+                timeout=10.0,
+            )
+        )
+
+    assert result["status_code"] == 200
+    assert sent[0][1]["Wiley-TDM-Client-Token"] == "wiley-secret"
+    assert sent[0][1]["Cookie"] == "session=abc"
+    assert "Wiley-TDM-Client-Token" not in sent[1][1]
+    assert "Cookie" not in sent[1][1]
+    assert sent[1][1]["Accept"] == "application/pdf"
+    assert "Wiley-TDM-Client-Token" not in headers_for_url("http://api.wiley.com/x", creds)
+    assert "wiley-tdm-client-token" not in {k.lower() for k in headers_for_url("https://api.wiley.com.evil.test/", creds)}
+    assert "Cookie" not in headers_for_url("https://api.wiley.com/x", creds, crossed_host=True)
+
+
 def test_relay_check_prints_human_lines(monkeypatch, capsys):
     from mdtero.cli import cmd_relay_check
 

@@ -16,16 +16,28 @@ const MaxBodyBytes = 32 * 1024 * 1024
 const MaxRedirects = 10
 
 const elsevierAPIHost = "api.elsevier.com"
+const wileyAPIHost = "api.wiley.com"
 
 // elsevierCredentialHeaders are only ever sent to https://api.elsevier.com.
 var elsevierCredentialHeaders = []string{"X-ELS-APIKey", "X-ELS-Insttoken"}
 
-func isElsevierAPIURL(u *url.URL) bool {
+// wileyCredentialHeaders are only ever sent to https://api.wiley.com.
+var wileyCredentialHeaders = []string{"Wiley-TDM-Client-Token"}
+
+func isExactHTTPSHostURL(u *url.URL, host string) bool {
 	if u == nil || u.Scheme != "https" || u.User != nil {
 		return false
 	}
 	port := u.Port()
-	return strings.EqualFold(u.Hostname(), elsevierAPIHost) && (port == "" || port == "443")
+	return strings.EqualFold(u.Hostname(), host) && (port == "" || port == "443")
+}
+
+func isElsevierAPIURL(u *url.URL) bool {
+	return isExactHTTPSHostURL(u, elsevierAPIHost)
+}
+
+func isWileyAPIURL(u *url.URL) bool {
+	return isExactHTTPSHostURL(u, wileyAPIHost)
 }
 
 // stripElsevierCredentials removes Elsevier credential headers unless the
@@ -36,6 +48,47 @@ func stripElsevierCredentials(req *http.Request) {
 	}
 	for _, name := range elsevierCredentialHeaders {
 		req.Header.Del(name)
+	}
+}
+
+// stripWileyCredentials removes Wiley TDM credentials unless the request
+// targets https://api.wiley.com. Never log these header values.
+func stripWileyCredentials(req *http.Request) {
+	if isWileyAPIURL(req.URL) {
+		return
+	}
+	for _, name := range wileyCredentialHeaders {
+		req.Header.Del(name)
+	}
+}
+
+func sameHostAndSecureScheme(prev, next *url.URL) bool {
+	if prev == nil || next == nil {
+		return false
+	}
+	if !strings.EqualFold(prev.Hostname(), next.Hostname()) {
+		return false
+	}
+	if strings.EqualFold(prev.Scheme, "https") && !strings.EqualFold(next.Scheme, "https") {
+		return false
+	}
+	return true
+}
+
+func stripSensitiveRedirectHeaders(req *http.Request, via []*http.Request) {
+	stripElsevierCredentials(req)
+	stripWileyCredentials(req)
+	for _, prev := range via {
+		if prev == nil || !sameHostAndSecureScheme(prev.URL, req.URL) {
+			for _, name := range elsevierCredentialHeaders {
+				req.Header.Del(name)
+			}
+			for _, name := range wileyCredentialHeaders {
+				req.Header.Del(name)
+			}
+			req.Header.Del("Cookie")
+			break
+		}
 	}
 }
 
@@ -68,8 +121,8 @@ var newHTTPClient = func(timeout time.Duration) *http.Client {
 			if reason := domains.RejectionReason(req.URL.String()); reason != "" {
 				return redirectBlockedError{reason: reason}
 			}
-			// Go copies custom headers to redirect targets; drop Elsevier creds off-host.
-			stripElsevierCredentials(req)
+			// Go copies custom headers to redirect targets; drop credentials and cookies off-host.
+			stripSensitiveRedirectHeaders(req, via)
 			return nil
 		},
 	}
@@ -95,6 +148,7 @@ func Execute(rawURL, method string, headers map[string]string, timeout time.Dura
 		req.Header.Set(key, value)
 	}
 	stripElsevierCredentials(req)
+	stripWileyCredentials(req)
 	resp, err := client.Do(req)
 	if err != nil {
 		var blocked redirectBlockedError

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlunparse
@@ -75,7 +76,7 @@ def proxy_settings_from_config(config: Any | None) -> ProxySettings:
 
 
 def local_egress_is_campus_outlet(*, config: Any | None = None, timeout: float = 15.0) -> bool:
-    """Return True when this machine's publisher fetch egress looks like AS786/Jisc/Nottingham."""
+    """Return True when this machine's publisher fetch egress matches the configured campus outlet check."""
     settings = proxy_settings_from_config(config)
     if settings.require_campus_proxy and settings.proxy_url:
         try:
@@ -115,20 +116,58 @@ def assert_required_campus_proxy(settings: ProxySettings, *, timeout: float = 20
         raise ProxyValidationError(
             _proxy_failure_payload(
                 "campus_proxy_outlet_mismatch",
-                action_hint="Campus proxy outlet is not AS786/Jisc/Nottingham; stop paper acquisition before retrying.",
+                action_hint="Campus proxy outlet did not match the configured campus egress policy; stop paper acquisition before retrying.",
                 detail=_proxy_public_summary(payload),
             )
         )
     return _proxy_public_summary(payload)
 
 
+def _normalize_asn(raw: str) -> str:
+    token = str(raw or "").strip().upper()
+    if not token:
+        return ""
+    return f"AS{token}" if token.isdigit() else token
+
+
+def _configured_campus_filters() -> tuple[set[str], tuple[str, ...], set[str]]:
+    asns = {
+        normalized
+        for item in str(os.environ.get("MDTERO_CAMPUS_EGRESS_ASNS") or "").split(",")
+        if (normalized := _normalize_asn(item))
+    }
+    orgs = tuple(
+        item.strip().lower()
+        for item in str(os.environ.get("MDTERO_CAMPUS_EGRESS_ORGS") or "").split(",")
+        if item.strip()
+    )
+    cities = {
+        item.strip().lower()
+        for item in str(os.environ.get("MDTERO_CAMPUS_EGRESS_CITIES") or "").split(",")
+        if item.strip()
+    }
+    return asns, orgs, cities
+
+
 def _is_expected_campus_outlet(payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
-    asn = str(payload.get("asn") or "").upper()
-    org = str(payload.get("asn_org") or payload.get("org") or "").lower()
-    city = str(payload.get("city") or "").lower()
-    return asn == "AS786" and "jisc" in org and city == "nottingham"
+    ip = str(payload.get("ip") or payload.get("egress_ip") or "").strip()
+    expected_asns, expected_orgs, expected_cities = _configured_campus_filters()
+    if not expected_asns and not expected_orgs and not expected_cities:
+        return bool(ip)
+    if ("ip" in payload or "egress_ip" in payload) and not ip:
+        return False
+    asn = _normalize_asn(str(payload.get("asn") or ""))
+    org = str(payload.get("asn_org") or payload.get("org") or "").strip().lower()
+    city = str(payload.get("city") or "").strip().lower()
+    if expected_asns and asn not in expected_asns:
+        return False
+    if expected_orgs and not any(needle in org for needle in expected_orgs):
+        return False
+    if expected_cities and city not in expected_cities:
+        return False
+    return True
 
 
 def _proxy_public_summary(payload: Any) -> dict[str, Any]:
