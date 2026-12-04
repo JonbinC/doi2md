@@ -17,11 +17,24 @@ import {
   XML_CAPTURE_FIXTURES
 } from "./page-capture-fixtures";
 
+const LONG_ARTICLE_BODY =
+  "<p>Full body paragraph demonstrating detailed experimental methodology, material characterization, and quantitative error analysis across repeated trials. </p>".repeat(12);
+
 describe("isLikelyChallengeOrLoginShell", () => {
   it("flags common challenge shells", () => {
     expect(isLikelyChallengeOrLoginShell("<html><title>Just a moment...</title></html>")).toBe(true);
     expect(isLikelyChallengeOrLoginShell("<html><body>Access Denied</body></html>")).toBe(true);
     expect(isLikelyChallengeOrLoginShell("<html><body><form><input type='password'></form>Sign in</body></html>")).toBe(true);
+    expect(isLikelyChallengeOrLoginShell("<html><body>请完成滑块验证</body></html>")).toBe(true);
+    expect(isLikelyChallengeOrLoginShell("<html><body>请登录机构账号或购买全文</body></html>")).toBe(true);
+  });
+
+  it("does not allow bare main/article/abstract/references markers to bypass login markers", () => {
+    expect(
+      isLikelyChallengeOrLoginShell(
+        "<html><head><meta name='citation_title' content='Paywalled'></head><body><main><article class='article-section'><div class='ltx_abstract'>Abstract</div><div>References</div><div>Institutional sign in</div></article></main></body></html>"
+      )
+    ).toBe(true);
   });
 
   it("does not flag normal article pages", () => {
@@ -82,7 +95,7 @@ describe("buildPageCaptureResult", () => {
             <main>
               <article class="c-article-body">
                 <h1>AI and science: what 1,600 researchers think</h1>
-                <section class="c-article-section">Body text</section>
+                <section class="c-article-section">${LONG_ARTICLE_BODY}</section>
               </article>
             </main>
             <div id="shadowLL"><link rel="stylesheet" href="chrome-extension://demo/sciteFont.css" /></div>
@@ -135,7 +148,7 @@ describe("buildPageCaptureResult", () => {
             <main>
               <article class="article__body">
                 <h1>Demo Authenticated Article</h1>
-                <section class="article-section__content"><p>Full body paragraph.</p></section>
+                <section class="article-section__content"><p>Full body paragraph.</p>${LONG_ARTICLE_BODY}</section>
               </article>
             </main>
           </body>
@@ -201,6 +214,7 @@ describe("buildPageCaptureResult", () => {
             <main onclick="evilClick()">
               <article class="c-article-body">
                 <p onerror="x()">Energy <script type="math/tex; mode=display">E = mc^2</script></p>
+                ${LONG_ARTICLE_BODY}
               </article>
             </main>
           </body>
@@ -223,6 +237,109 @@ describe("buildPageCaptureResult", () => {
     expect(result.html).not.toContain("onerror=");
     expect(result.html).not.toContain("https://evil.invalid/x.js");
     expect(result.html).toContain("<article class=\"c-article-body\">");
+  });
+
+  it("rejects known abstract and paywall landing URLs even with body markers", () => {
+    for (const url of [
+      "https://onlinelibrary.wiley.com/doi/abs/10.1002/demo",
+      "https://www.sciencedirect.com/science/article/abs/pii/S0016236126004512",
+      "https://kns.cnki.net/kcms2/article/abstract?v=demo"
+    ]) {
+      const result = buildPageCaptureResult({
+        url,
+        title: "Abstract Landing Page",
+        html: `
+          <html>
+            <head><meta name="citation_title" content="Demo" /></head>
+            <body><article class="article__body">${LONG_ARTICLE_BODY}</article></body>
+          </html>
+        `
+      });
+      expect(result).toMatchObject({ ok: false, failureCode: "article_body_missing" });
+    }
+  });
+
+  it("rejects pages whose text sits only in nav, header, footer, aside, or abstract", () => {
+    const result = buildPageCaptureResult({
+      url: "https://www.sciencedirect.com/science/article/pii/S0016236126004512",
+      title: "Abstract Only",
+      html: `
+        <html>
+          <head><meta name="citation_title" content="Demo" /></head>
+          <body>
+            <header>${LONG_ARTICLE_BODY}</header>
+            <nav>${LONG_ARTICLE_BODY}</nav>
+            <aside>${LONG_ARTICLE_BODY}</aside>
+            <article class="c-article-body">
+              <section class="abstract">${LONG_ARTICLE_BODY}</section>
+              <p>Short snippet only.</p>
+            </article>
+            <footer>${LONG_ARTICLE_BODY}</footer>
+          </body>
+        </html>
+      `
+    });
+    expect(result).toMatchObject({ ok: false, failureCode: "article_body_missing" });
+  });
+
+  it("rejects Chinese login, trial, and slider CAPTCHA pages even with body markers and long text", () => {
+    for (const marker of ["请登录", "机构登录", "试读", "仅支持试读", "购买全文"]) {
+      const result = buildPageCaptureResult({
+        url: "https://kns.cnki.net/kcms2/article/detail?v=demo",
+        title: "CNKI Detail",
+        html: `
+          <html>
+            <head><meta name="citation_title" content="Demo" /></head>
+            <body>
+              <article class="article__body">
+                <div>${marker}</div>
+                ${LONG_ARTICLE_BODY}
+              </article>
+            </body>
+          </html>
+        `
+      });
+      expect(result).toMatchObject({ ok: false, failureCode: "login_required" });
+    }
+
+    const captchaResult = buildPageCaptureResult({
+      url: "https://kns.cnki.net/kcms2/article/detail?v=demo",
+      title: "安全验证",
+      html: `
+        <html>
+          <head><meta name="citation_title" content="Demo" /></head>
+          <body>
+            <article class="article__body">
+              <div>请拖动滑块完成验证</div>
+              ${LONG_ARTICLE_BODY}
+            </article>
+          </body>
+        </html>
+      `
+    });
+    expect(captchaResult).toMatchObject({ ok: false, failureCode: "challenge_page_detected" });
+  });
+
+  it("rejects paywall pages with bare main/article/references markers", () => {
+    const result = buildPageCaptureResult({
+      url: "https://pubs.acs.org/doi/full/10.1021/demo",
+      title: "ACS Article",
+      html: `
+        <html>
+          <head><meta name="citation_title" content="ACS Demo" /></head>
+          <body>
+            <main>
+              <article class="article-section">
+                <section class="ltx_abstract">Short abstract</section>
+                <section class="references">Ref 1</section>
+                <p>Access through your institution or purchase a subscription to gain access.</p>
+              </article>
+            </main>
+          </body>
+        </html>
+      `
+    });
+    expect(result).toMatchObject({ ok: false, failureCode: "login_required" });
   });
 });
 
@@ -441,7 +558,7 @@ describe("fetchHtmlArtifact", () => {
         text: async () => `
           <html>
             <head><meta name="citation_doi" content="10.1000/demo" /></head>
-            <body><main><article class="article-body">Full text</article></main></body>
+            <body><main><article class="article-body">Full text${LONG_ARTICLE_BODY}</article></main></body>
           </html>
         `
       } as Response;

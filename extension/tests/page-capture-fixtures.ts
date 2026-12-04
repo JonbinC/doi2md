@@ -31,6 +31,11 @@ export interface XmlCaptureFixture {
       };
 }
 
+const FULLTEXT_BODY_PARAGRAPHS = (
+  "<p>Experimental synthesis and electrochemical impedance spectroscopy measurements demonstrate reproducible charge-transfer kinetics across fifty consecutive thermal cycles under controlled atmospheric pressure. " +
+  "Quantitative X-ray photoelectron spectroscopy and transmission electron microscopy confirm structural stability without measurable phase segregation across the active interface. </p>"
+).repeat(6);
+
 export const HTML_CAPTURE_FIXTURES: HtmlCaptureFixture[] = [
   {
     name: "challenge shell",
@@ -92,7 +97,7 @@ export const HTML_CAPTURE_FIXTURES: HtmlCaptureFixture[] = [
     name: "springer fulltext page",
     url: "https://link.springer.com/article/10.1000/demo",
     title: "Demo Article",
-    html: "<html><head><meta name='citation_doi' content='10.1000/demo'></head><body><main><article><h1>Demo</h1></article></main></body></html>",
+    html: `<html><head><meta name='citation_doi' content='10.1000/demo'></head><body><main><article class='c-article-body'><h1>Demo</h1>${FULLTEXT_BODY_PARAGRAPHS}</article></main></body></html>`,
     expected: {
       ok: true
     }
@@ -112,7 +117,7 @@ export const HTML_CAPTURE_FIXTURES: HtmlCaptureFixture[] = [
             <article class="c-article-body">
               <h1>AI and science: what 1,600 researchers think</h1>
               <a href="/articles/d41586-023-02980-0.pdf" data-track-action="download pdf">Download PDF</a>
-              <section class="c-article-section">Body text</section>
+              <section class="c-article-section">${FULLTEXT_BODY_PARAGRAPHS}</section>
               <section id="references">References</section>
             </article>
           </main>
@@ -160,6 +165,7 @@ export const HTML_CAPTURE_FIXTURES: HtmlCaptureFixture[] = [
         <body>
           <article class="ltx_document">
             <section class="ltx_abstract">Abstract text</section>
+            <section class="ltx_section">${FULLTEXT_BODY_PARAGRAPHS}</section>
           </article>
         </body>
       </html>
@@ -201,6 +207,7 @@ export const HTML_CAPTURE_FIXTURES: HtmlCaptureFixture[] = [
         <body>
           <div class="hlFld-Fulltext">
             <div class="abstract">Abstract text</div>
+            <div class="article-section__content">${FULLTEXT_BODY_PARAGRAPHS}</div>
             <div class="references-list">References</div>
           </div>
         </body>

@@ -2,6 +2,9 @@
 // @vitest-environment-options {"url":"https://www.tandfonline.com/doi/full/10.1080/14686996.2023.2170164"}
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const LONG_CONTENT_PARAGRAPHS =
+  "<p>Experimental synthesis and spectroscopic analysis confirm high catalytic selectivity and long-term thermal stability over repeated cycles. </p>".repeat(14);
+
 function createChromeStub() {
   const messageListeners: Array<(message: unknown, sender: unknown, sendResponse: (payload: unknown) => void) => boolean | void> = [];
   return {
@@ -62,6 +65,7 @@ describe("content DOM snapshot capture", () => {
             <a id="hash-link" href="#sec-results">Results</a>
             <a id="rel-link" href="/doi/suppl/10.1080/demo">Supplement</a>
             <div id="tbl-1"></div>
+            ${LONG_CONTENT_PARAGRAPHS}
           </article>
         </main>
         <shadow-host id="ext-host"></shadow-host>
@@ -149,6 +153,7 @@ describe("content DOM snapshot capture", () => {
           <figure>
             <img id="fig-already-data" src="data:image/png;base64,QUFBQQ==" />
           </figure>
+          ${LONG_CONTENT_PARAGRAPHS}
         </article>
       </body>
     `;
@@ -269,7 +274,7 @@ describe("content DOM snapshot capture", () => {
         <meta name="citation_doi" content="10.1080/14686996.2023.2170164" />
       </head>
       <body>
-        <main>${figuresHtml}</main>
+        <main><article class="article-body">${figuresHtml}${LONG_CONTENT_PARAGRAPHS}</article></main>
       </body>
     `;
 

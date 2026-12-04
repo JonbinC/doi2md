@@ -166,15 +166,21 @@ MAX_HTML_BYTES = 24 * 1024 * 1024
 
 CHALLENGE_MARKERS = (
     "just a moment", "verify you are human", "checking if the site connection is secure",
-    "cf-browser-verification", "challenge-platform", "captcha",
+    "cf-browser-verification", "challenge-platform", "captcha", "滑块",
 )
 CHALLENGE_FRAME_MARKERS = (
     "challenges.cloudflare.com", "challenge-platform", "turnstile", "captcha",
     "recaptcha.net", "google.com/recaptcha",
 )
+PAYWALL_TRIAL_MARKERS = (
+    "your institution does not have access", "purchase a subscription to gain access",
+    "试读", "仅支持试读", "购买全文",
+)
 LOGIN_MARKERS = (
     "institutional sign in", "login via your institution", "access through your institution",
-    "your institution does not have access", "purchase a subscription to gain access",
+    "institutional access", "institutional login", "shibboleth", "openathens",
+    *PAYWALL_TRIAL_MARKERS,
+    "请登录", "机构登录", "统一身份认证", "统一认证",
 )
 
 
@@ -201,6 +207,12 @@ _NON_TEXT_BLOCK_RE = re.compile(
 )
 _TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
+_CHROME_TAGS = frozenset({"head", "script", "style", "noscript", "svg", "template", "nav", "header", "footer", "aside"})
+_VOID_HTML_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"})
+_ABSTRACT_ATTR_RE = re.compile(
+    r"(?:^|[\s_-])(?:abstract|abstracts|ltx_abstract|hlfld-abstract|abstractsection|abstract-group|abstract-section|article-abstract)(?:$|[\s_-])",
+    re.IGNORECASE,
+)
 _BODY_MARKERS = (
     "<article",
     "article-body",
@@ -214,20 +226,101 @@ _BODY_MARKERS = (
 )
 
 
+class _BodyScopedTextParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._chrome_stack: list[str] = []
+        self._abstract_stack: list[str] = []
+        self.non_chrome_parts: list[str] = []
+        self.body_parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        tag_lower = tag.lower()
+        if tag_lower in _VOID_HTML_TAGS:
+            return
+        if self._chrome_stack:
+            self._chrome_stack.append(tag_lower)
+            return
+        if tag_lower in _CHROME_TAGS:
+            self._chrome_stack.append(tag_lower)
+            return
+        if self._abstract_stack:
+            self._abstract_stack.append(tag_lower)
+            return
+        if self._is_abstract_tag(tag_lower, attrs):
+            self._abstract_stack.append(tag_lower)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_lower = tag.lower()
+        if self._chrome_stack:
+            if tag_lower in self._chrome_stack:
+                while self._chrome_stack:
+                    popped = self._chrome_stack.pop()
+                    if popped == tag_lower:
+                        break
+            return
+        if self._abstract_stack and tag_lower in self._abstract_stack:
+            while self._abstract_stack:
+                popped = self._abstract_stack.pop()
+                if popped == tag_lower:
+                    break
+
+    def handle_data(self, data: str) -> None:
+        if self._chrome_stack:
+            return
+        self.non_chrome_parts.append(data)
+        if not self._abstract_stack:
+            self.body_parts.append(data)
+
+    @staticmethod
+    def _is_abstract_tag(tag_lower: str, attrs: list[tuple[str, Optional[str]]]) -> bool:
+        if tag_lower == "abstract":
+            return True
+        attr_map = {str(k or "").lower(): str(v or "") for k, v in attrs}
+        id_and_class = f"{attr_map.get('id', '')} {attr_map.get('class', '')}".strip()
+        if not id_and_class:
+            return False
+        if tag_lower in {"html", "body", "main"} and not re.search(r"\bltx_abstract\b", id_and_class, re.IGNORECASE):
+            return False
+        return bool(_ABSTRACT_ATTR_RE.search(id_and_class))
+
+
+def _extract_scoped_text(html: str) -> tuple[str, str]:
+    parser = _BodyScopedTextParser()
+    try:
+        parser.feed(html)
+        parser.close()
+    except (ValueError, AssertionError):
+        stripped = _NON_TEXT_BLOCK_RE.sub(" ", html)
+        stripped = _TAG_RE.sub(" ", stripped)
+        fallback = _WHITESPACE_RE.sub(" ", unescape(stripped)).strip()
+        return fallback, fallback
+    non_chrome = _WHITESPACE_RE.sub(" ", " ".join(parser.non_chrome_parts)).strip()
+    body = _WHITESPACE_RE.sub(" ", " ".join(parser.body_parts)).strip()
+    return non_chrome, body
+
+
 def _visible_article_text(html: str) -> str:
-    stripped = _NON_TEXT_BLOCK_RE.sub(" ", html)
-    stripped = _TAG_RE.sub(" ", stripped)
-    return _WHITESPACE_RE.sub(" ", unescape(stripped)).strip()
+    _, body = _extract_scoped_text(html)
+    return body
 
 
 def text_looks_like_article(html: str) -> bool:
     lowered = html.lower()
+    if any(marker in lowered for marker in CHALLENGE_MARKERS):
+        return False
+    if any(marker in lowered for marker in PAYWALL_TRIAL_MARKERS):
+        return False
     has_body_marker = any(marker in lowered for marker in _BODY_MARKERS) or (
         "fulltext" in lowered and lowered.count("<p") >= 3
     )
     if not has_body_marker:
         return False
-    visible_len = len(_visible_article_text(html))
+    non_chrome_text, body_text = _extract_scoped_text(html)
+    non_chrome_lowered = non_chrome_text.lower()
+    if any(marker in non_chrome_lowered for marker in LOGIN_MARKERS):
+        return False
+    visible_len = len(body_text)
     if visible_len < 1_500:
         return False
     if visible_len < 3_500 and any(marker in lowered for marker in LOGIN_MARKERS):
@@ -237,10 +330,10 @@ def text_looks_like_article(html: str) -> bool:
 
 def classify_shell(html: str) -> Optional[str]:
     lowered = html.lower()
-    if text_looks_like_article(html):
-        return None
     if any(marker in lowered for marker in CHALLENGE_MARKERS):
         return "browser_challenge_required"
+    if text_looks_like_article(html):
+        return None
     if any(marker in lowered for marker in LOGIN_MARKERS):
         return "browser_login_required"
     return None
@@ -393,8 +486,7 @@ class BrowserWorker:
             if not allowed_url(final_url):
                 raise WorkerFailure("browser_final_url_not_allowed", "Browser ended outside the approved publisher domains.")
             if recipe == "article_html":
-                body = self._sanitized_article_html(page).encode("utf-8")
-                return self._artifact(status_code=response.status if response else 200, content_type="text/html; charset=utf-8", body=body)
+                return self._article_html_fallback_artifact(page, response)
             if recipe == "article_fulltext":
                 try:
                     return self._pdf_artifact(context, page, final_url)

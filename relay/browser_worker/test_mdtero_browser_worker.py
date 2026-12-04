@@ -201,6 +201,57 @@ class ArticlePdfCandidateTests(unittest.TestCase):
         self.assertTrue(self.worker.text_looks_like_article(fulltext_html))
         self.assertIsNone(self.worker.classify_shell(fulltext_html))
 
+    def test_text_looks_like_article_excludes_nav_header_footer_aside_abstract_and_chinese_markers(self):
+        padding = "Experimental observations and synthesis results. " * 50
+        nav_padded_html = (
+            "<html><body>"
+            f"<header>{padding}</header>"
+            f"<nav>{padding}</nav>"
+            f"<aside>{padding}</aside>"
+            f"<article><section class='abstract'>{padding}</section><p>Short body.</p></article>"
+            f"<footer>{padding}</footer>"
+            "</body></html>"
+        )
+        self.assertFalse(self.worker.text_looks_like_article(nav_padded_html))
+
+        for marker in ("请登录", "机构登录", "统一身份认证", "试读", "仅支持试读", "购买全文"):
+            cn_paywall = f"<html><body><article class='article__body'><div>{marker}</div>{padding}</article></body></html>"
+            self.assertFalse(self.worker.text_looks_like_article(cn_paywall))
+            self.assertEqual(self.worker.classify_shell(cn_paywall), "browser_login_required")
+
+        cn_captcha = f"<html><body><article class='article__body'><div>请完成滑块验证</div>{padding}</article></body></html>"
+        self.assertFalse(self.worker.text_looks_like_article(cn_captcha))
+        self.assertEqual(self.worker.classify_shell(cn_captcha), "browser_challenge_required")
+
+    def test_article_html_recipe_enforces_text_looks_like_article(self):
+        worker = object.__new__(self.worker.BrowserWorker)
+
+        class FakePage:
+            url = "https://www.sciencedirect.com/science/article/pii/S0016236126004512"
+
+        page = FakePage()
+
+        class FakeContext:
+            pass
+
+        worker._context_for_session = lambda: FakeContext()
+        worker._page_for_session = lambda: page
+        page.set_default_timeout = lambda _ms: None
+        page.goto = lambda _url, **_kw: types.SimpleNamespace(status=200)
+        worker._wait_for_access = lambda _p, _d: None
+        worker._wait_for_article_hydration = lambda _p, _d, **_kw: None
+        worker._sanitized_article_html = (
+            lambda _p: "<html><body><article><div class='abstract'>Abstract only.</div></article></body></html>"
+        )
+
+        with self.assertRaises(self.worker.WorkerFailure) as raised:
+            worker._fetch_locked(
+                recipe="article_html",
+                url="https://www.sciencedirect.com/science/article/pii/S0016236126004512",
+                timeout_seconds=30,
+            )
+        self.assertEqual(raised.exception.reason_code, "browser_article_not_fulltext")
+
     def test_windows_default_browser_executable_checks_chrome_and_edge(self):
         chrome_path = self.worker.Path(r"C:\Program Files") / "Google" / "Chrome" / "Application" / "chrome.exe"
         with mock.patch.object(self.worker.sys, "platform", "win32"), mock.patch.dict(
