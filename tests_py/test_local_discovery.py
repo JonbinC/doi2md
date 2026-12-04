@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+import importlib
+import inspect
 import json
 from typing import Any
 
 import pytest
 
 from mdtero.client import DiscoveryError, MdteroClient
-from mdtero.config import AcademicKeys, MdteroConfig, load_config, save_config
-from mdtero.discovery_providers import resolve_enrichers, resolve_provider_names
-from mdtero.discovery_providers.scihub import download_pdf as scihub_download
+from mdtero.config import AcademicKeys, MdteroConfig, config_path, load_config, save_config
+from mdtero.discovery_download import download_with_fallback
+from mdtero.discovery_providers import (
+    ALL_SEARCH_PROVIDERS,
+    PROVIDER_SEARCHERS,
+    provider_capability_matrix,
+    resolve_enrichers,
+    resolve_provider_names,
+)
 from mdtero.local_discovery import LocalDiscoveryError, search_local_discovery
 
 
@@ -113,7 +121,7 @@ def test_search_local_discovery_merges_and_dedupes(monkeypatch):
     assert shared["citation_counts"]["semantic_scholar"] == 5
     assert result["sources_queried"] == ["openalex", "semantic_scholar"]
     assert result["discovery_diagnostics"]["mode"] == "local"
-    assert result["discovery_diagnostics"]["scihub_enabled_for_search"] is False
+    assert "scihub_enabled_for_search" not in result["discovery_diagnostics"]
 
 
 def test_default_discovery_ranks_relevant_metadata_before_off_topic_pdf(monkeypatch):
@@ -402,10 +410,53 @@ def test_client_discover_preserves_server_sorted_results(monkeypatch, sort):
     assert result["meta"]["sort"] == sort
 
 
-def test_scihub_disabled_by_default(tmp_path):
-    with pytest.raises(LocalDiscoveryError) as exc:
-        scihub_download("10.1000/demo", output_dir=tmp_path, enabled=False)
-    assert exc.value.reason_code == "scihub_disabled"
+def test_scihub_execution_surface_removed(tmp_path):
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("mdtero.discovery_providers.scihub")
+
+    assert "scihub" not in PROVIDER_SEARCHERS
+    assert "scihub" not in ALL_SEARCH_PROVIDERS
+    assert "scihub" not in resolve_provider_names("scihub")
+    assert all(row.get("provider") != "scihub" for row in provider_capability_matrix())
+
+    sig = inspect.signature(download_with_fallback)
+    assert "enable_scihub" not in sig.parameters
+    assert "scihub_base_url" not in sig.parameters
+
+    failed = download_with_fallback(doi="10.1000/demo", output_dir=tmp_path)
+    assert failed["status"] == "failed"
+    assert failed["reason_code"] == "oa_download_failed"
+    assert not any("scihub" in attempt.lower() for attempt in failed["attempts"])
+
+
+def test_load_config_ignores_legacy_scihub_fields(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("MDTERO_CONFIG_DIR", str(tmp_path / "config"))
+    target = config_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(
+            {
+                "api_key": "mdt_live_legacy",
+                "academic": {
+                    "openalex_api_key": "oa-secret",
+                    "enable_scihub": False,
+                    "scihub_base_url": "https://example.invalid",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_config()
+    assert loaded.api_key == "mdt_live_legacy"
+    assert loaded.academic.openalex_api_key == "oa-secret"
+    assert not hasattr(loaded.academic, "enable_scihub")
+    assert not hasattr(loaded.academic, "scihub_base_url")
+
+    save_config(loaded)
+    persisted = json.loads(target.read_text(encoding="utf-8"))
+    assert "enable_scihub" not in persisted["academic"]
+    assert "scihub_base_url" not in persisted["academic"]
 
 
 def test_academic_keys_roundtrip_openalex_and_s2(monkeypatch, tmp_path):
@@ -416,7 +467,6 @@ def test_academic_keys_roundtrip_openalex_and_s2(monkeypatch, tmp_path):
                 openalex_api_key="oa-secret",
                 semantic_scholar_api_key="s2-secret",
                 unpaywall_email="me@example.com",
-                enable_scihub=False,
             )
         )
     )
@@ -424,8 +474,7 @@ def test_academic_keys_roundtrip_openalex_and_s2(monkeypatch, tmp_path):
     assert loaded.academic.openalex_api_key == "oa-secret"
     assert loaded.academic.semantic_scholar_api_key == "s2-secret"
     assert loaded.academic.unpaywall_email == "me@example.com"
-    assert loaded.academic.enable_scihub is False
     save_config(loaded)
     again = json.loads((tmp_path / "config" / "config.json").read_text(encoding="utf-8"))
     assert again["academic"]["openalex_api_key"] == "oa-secret"
-    assert again["academic"]["enable_scihub"] is False
+    assert "enable_scihub" not in again["academic"]

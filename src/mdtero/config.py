@@ -33,9 +33,6 @@ class AcademicKeys:
     zenodo_access_token: str | None = None
     ieee_api_key: str | None = None
     acm_api_key: str | None = None
-    # Sci-Hub is download-only and disabled by default.
-    enable_scihub: bool = False
-    scihub_base_url: str | None = None
 
 
 @dataclass
@@ -137,8 +134,6 @@ def load_config(path: Path | None = None) -> MdteroConfig:
             zenodo_access_token=academic.get("zenodo_access_token") or academic_env.zenodo_access_token or None,
             ieee_api_key=academic.get("ieee_api_key") or academic_env.ieee_api_key or None,
             acm_api_key=academic.get("acm_api_key") or academic_env.acm_api_key or None,
-            enable_scihub=_as_bool(academic.get("enable_scihub"), default=academic_env.enable_scihub),
-            scihub_base_url=academic.get("scihub_base_url") or academic_env.scihub_base_url or None,
         ),
         zotero=ZoteroConfig(
             library_id=zotero.get("library_id") or os.environ.get("ZOTERO_LIBRARY_ID") or None,
@@ -204,8 +199,6 @@ def _academic_keys_from_env() -> AcademicKeys:
             or os.environ.get("PAPER_SEARCH_MCP_ACM_API_KEY")
             or None
         ),
-        enable_scihub=str(os.environ.get("MDTERO_ENABLE_SCIHUB") or "").strip().lower() in {"1", "true", "yes", "on"},
-        scihub_base_url=os.environ.get("MDTERO_SCIHUB_BASE_URL") or None,
     )
 
 
@@ -223,6 +216,8 @@ def save_config(config: MdteroConfig, path: Path | None = None) -> Path:
         academic_payload = payload.setdefault("academic", {})
         if isinstance(academic_payload, dict):
             for key, value in existing_academic.items():
+                if key in {"enable_scihub", "scihub_base_url"}:
+                    continue
                 if key not in academic_payload or academic_payload.get(key) in {None, ""}:
                     academic_payload[key] = value
     target.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")

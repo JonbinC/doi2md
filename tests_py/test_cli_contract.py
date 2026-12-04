@@ -1163,11 +1163,82 @@ def test_doctor_json_reports_proxy_guard(monkeypatch, tmp_path: Path, capsys):
         "proxy_url_present": True,
         "require_campus_proxy": True,
         "outlet_check": "required_before_network",
-        "action_hint": "Campus proxy is required; Mdtero will verify AS786/Jisc/Nottingham before discovery or route acquisition.",
+        "action_hint": "Campus proxy is required; Mdtero will verify the campus egress outlet before discovery or route acquisition.",
     }
 
 
-def test_required_campus_proxy_fails_closed_on_wrong_outlet():
+def test_required_campus_proxy_accepts_non_empty_public_ip_by_default(monkeypatch):
+    monkeypatch.delenv("MDTERO_CAMPUS_EGRESS_ASNS", raising=False)
+    monkeypatch.delenv("MDTERO_CAMPUS_EGRESS_ORGS", raising=False)
+    monkeypatch.delenv("MDTERO_CAMPUS_EGRESS_CITIES", raising=False)
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"ip": "171.64.10.20", "asn": "AS32", "asn_org": "Stanford University", "city": "Stanford"}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url):
+            return FakeResponse()
+
+    summary = assert_required_campus_proxy(
+        ProxySettings(proxy_url="socks5h://proxy.example:20815", require_campus_proxy=True),
+        client_factory=FakeClient,
+    )
+    assert summary is not None
+    assert summary["ip"] == "171.64.10.20"
+    assert summary["asn"] == "AS32"
+
+
+def test_required_campus_proxy_fails_closed_on_empty_ip_by_default(monkeypatch):
+    monkeypatch.delenv("MDTERO_CAMPUS_EGRESS_ASNS", raising=False)
+    monkeypatch.delenv("MDTERO_CAMPUS_EGRESS_ORGS", raising=False)
+    monkeypatch.delenv("MDTERO_CAMPUS_EGRESS_CITIES", raising=False)
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"ip": "", "asn": "AS32"}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url):
+            return FakeResponse()
+
+    with pytest.raises(ProxyValidationError) as exc:
+        assert_required_campus_proxy(
+            ProxySettings(proxy_url="socks5h://proxy.example:20815", require_campus_proxy=True),
+            client_factory=FakeClient,
+        )
+    assert exc.value.payload["reason_code"] == "campus_proxy_outlet_mismatch"
+
+
+def test_required_campus_proxy_fails_closed_on_wrong_outlet(monkeypatch):
+    monkeypatch.setenv("MDTERO_CAMPUS_EGRESS_ASNS", "AS786")
+    monkeypatch.setenv("MDTERO_CAMPUS_EGRESS_ORGS", "jisc")
+    monkeypatch.setenv("MDTERO_CAMPUS_EGRESS_CITIES", "nottingham")
+
     class FakeResponse:
         def raise_for_status(self):
             return None
@@ -1196,6 +1267,24 @@ def test_required_campus_proxy_fails_closed_on_wrong_outlet():
         assert exc.payload["detail"]["city"] == "Coventry"
     else:
         raise AssertionError("expected ProxyValidationError")
+
+
+def test_configured_campus_egress_filters_accept_matching_campus(monkeypatch):
+    from mdtero.network import _is_expected_campus_outlet
+
+    monkeypatch.setenv("MDTERO_CAMPUS_EGRESS_ASNS", "786, AS23911")
+    monkeypatch.setenv("MDTERO_CAMPUS_EGRESS_ORGS", "jisc,tsinghua")
+    monkeypatch.setenv("MDTERO_CAMPUS_EGRESS_CITIES", "nottingham,beijing")
+
+    assert _is_expected_campus_outlet(
+        {"ip": "128.243.52.195", "asn": "AS786", "asn_org": "Jisc Services Limited", "city": "Nottingham"}
+    )
+    assert _is_expected_campus_outlet(
+        {"ip": "166.111.1.1", "asn": "AS23911", "org": "Tsinghua University", "city": "Beijing"}
+    )
+    assert not _is_expected_campus_outlet(
+        {"ip": "5.151.186.35", "asn": "AS42689", "asn_org": "Glide", "city": "Coventry"}
+    )
 
 
 def test_proxy_settings_from_config_reads_environment(monkeypatch):
@@ -1363,7 +1452,7 @@ def test_doctor_json_reports_safe_project_and_rag_summary(monkeypatch, tmp_path:
     assert payload["academic"]["elsevier_api_key"] is True
     assert payload["academic"]["wiley_tdm_token"] is True
     assert payload["academic"]["discover_source"] == "auto_openalex"
-    assert payload["academic"]["enable_scihub"] is False
+    assert "enable_scihub" not in payload["academic"]
     assert payload["zotero"] == {"configured": True, "library_id": "123", "library_type": "user"}
     assert payload["project"]["server_project_id"] == "42"
     assert payload["project"]["ready_for_ingest_count"] == 1
@@ -1566,7 +1655,7 @@ def test_config_academic_headless_json_saves_without_echoing_secrets(monkeypatch
     assert payload["status"] == "saved"
     assert payload["configured"]["elsevier_api_key"] is True
     assert payload["configured"]["wiley_tdm_token"] is True
-    assert payload["configured"]["enable_scihub"] is False
+    assert "enable_scihub" not in payload["configured"]
     assert payload["discover_source"] == "auto_openalex"
     assert payload["discover_behavior"]["provider"] == "openalex"
     assert "OpenAlex" in payload["discover_behavior"]["action_hint"]
@@ -1594,6 +1683,18 @@ def test_config_academic_json_reports_local_discovery(monkeypatch, tmp_path: Pat
     assert payload["discover_source"] == "auto_openalex"
     assert payload["discover_behavior"]["provider"] == "openalex"
     assert "OpenAlex" in payload["discover_behavior"]["action_hint"]
+
+
+def test_config_academic_rejects_removed_scihub_flags():
+    parser = build_parser()
+    for flag_args in (
+        ["config", "academic", "--enable-scihub"],
+        ["config", "academic", "--no-enable-scihub"],
+        ["config", "academic", "--scihub-base-url", "https://example.invalid"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(flag_args)
+        assert exc.value.code == 2
 
 
 def test_setup_next_steps_cover_project_rag_zotero_and_agent_workflows(capsys):
@@ -2761,6 +2862,111 @@ def test_curl_cffi_reports_profile_diagnostics_when_challenge_persists(monkeypat
         assert exc.diagnostics["attempts"][0]["reason_code"] == "client_acquisition_challenge_page"
     else:
         raise AssertionError("expected AcquisitionError")
+
+
+def test_acquisition_strips_sensitive_headers_on_cross_host_redirects(monkeypatch):
+    from mdtero import acquisition
+
+    seen_curl_requests: list[tuple[str, dict[str, str]]] = []
+
+    class RedirectResp:
+        def __init__(self, location: str, url: str):
+            self.status_code = 302
+            self.headers = {"location": location}
+            self.content = b""
+            self.url = url
+
+    class OkResp:
+        status_code = 200
+        headers = {"content-type": "application/pdf"}
+        content = b"%PDF-1.7"
+
+    class FakeSession:
+        def __init__(self, *, impersonate):
+            self.impersonate = impersonate
+            self.cookies = {"sid": "secret"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            seen_curl_requests.append((url, dict(kwargs.get("headers") or {})))
+            if len(seen_curl_requests) == 1:
+                return RedirectResp("https://onlinelibrary.wiley.com/doi/pdfdirect/10.1002/demo", url)
+            return OkResp()
+
+    class FakeRequests:
+        Session = FakeSession
+
+    monkeypatch.setitem(__import__("sys").modules, "curl_cffi", type("FakeCurl", (), {"requests": FakeRequests})())
+    artifact = acquisition._fetch_with_curl_cffi(
+        "https://api.wiley.com/onlinelibrary/tdm/v1/articles/10.1002%2Fdemo",
+        artifact_kind="pdf",
+        timeout=12,
+        extra_headers={
+            "Wiley-TDM-Client-Token": "wiley-secret",
+            "X-ELS-APIKey": "elsevier-secret",
+            "X-ELS-Insttoken": "inst-secret",
+            "Cookie": "session=abc",
+        },
+    )
+    artifact.path.unlink(missing_ok=True)
+
+    assert len(seen_curl_requests) == 2
+    assert seen_curl_requests[0][1]["Wiley-TDM-Client-Token"] == "wiley-secret"
+    assert seen_curl_requests[0][1]["Cookie"] == "session=abc"
+    assert "X-ELS-APIKey" not in seen_curl_requests[0][1]
+    assert "X-ELS-Insttoken" not in seen_curl_requests[0][1]
+    assert "Wiley-TDM-Client-Token" not in seen_curl_requests[1][1]
+    assert "X-ELS-APIKey" not in seen_curl_requests[1][1]
+    assert "X-ELS-Insttoken" not in seen_curl_requests[1][1]
+    assert "Cookie" not in seen_curl_requests[1][1]
+
+    seen_httpx_requests: list[tuple[str, dict[str, str]]] = []
+
+    class FakeHttpxClient:
+        def __init__(self, **kwargs):
+            assert kwargs.get("follow_redirects") is False
+            self.cookies = {"sid": "secret"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            seen_httpx_requests.append((url, dict(kwargs.get("headers") or {})))
+            if len(seen_httpx_requests) == 1:
+                return RedirectResp("https://www.sciencedirect.com/science/article/pii/X", url)
+            return OkResp()
+
+    monkeypatch.setattr(acquisition.httpx, "Client", FakeHttpxClient)
+    httpx_artifact = acquisition._fetch_with_httpx(
+        "https://api.elsevier.com/content/article/doi/10.1016/demo",
+        artifact_kind="pdf",
+        timeout=12,
+        extra_headers={
+            "X-ELS-APIKey": "elsevier-secret",
+            "X-ELS-Insttoken": "inst-secret",
+            "Wiley-TDM-Client-Token": "wiley-secret",
+            "Cookie": "session=abc",
+        },
+    )
+    httpx_artifact.path.unlink(missing_ok=True)
+
+    assert len(seen_httpx_requests) == 2
+    assert seen_httpx_requests[0][1]["X-ELS-APIKey"] == "elsevier-secret"
+    assert seen_httpx_requests[0][1]["X-ELS-Insttoken"] == "inst-secret"
+    assert seen_httpx_requests[0][1]["Cookie"] == "session=abc"
+    assert "Wiley-TDM-Client-Token" not in seen_httpx_requests[0][1]
+    assert "X-ELS-APIKey" not in seen_httpx_requests[1][1]
+    assert "X-ELS-Insttoken" not in seen_httpx_requests[1][1]
+    assert "Wiley-TDM-Client-Token" not in seen_httpx_requests[1][1]
+    assert "Cookie" not in seen_httpx_requests[1][1]
 
 
 def test_project_init_creates_local_project_state(tmp_path: Path):
@@ -4602,6 +4808,91 @@ def test_setup_json_environment_api_key_reports_headless_without_saving(monkeypa
     assert payload["auth_source"] == "MDTERO_API_KEY"
     assert payload["headless"] is True
     assert payload["agents"]["detection_skipped"] is True
+
+
+def test_setup_json_api_key_prompt_non_tty_is_idempotent_with_saved_config(monkeypatch, tmp_path: Path, capsys):
+    from mdtero import cli
+
+    monkeypatch.setenv("MDTERO_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.delenv("MDTERO_API_KEY", raising=False)
+    save_config(MdteroConfig(api_key="mdt_live_saved_secret"))
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(cli.Prompt, "ask", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("non-TTY setup should not prompt")))
+    seen_local_access: list[str] = []
+
+    def fake_ensure_local_access(cfg):
+        seen_local_access.append(str(cfg.effective_api_key))
+        return {"status": "ready", "desktop": True}
+
+    monkeypatch.setattr(cli, "ensure_local_access", fake_ensure_local_access)
+
+    assert cli.cmd_setup(type("Args", (), {"api_key": API_KEY_PROMPT_SENTINEL, "json": True})()) == 0
+    output = capsys.readouterr().out
+    payload = json.loads(output)
+    assert_onboarding_payload_commands_parse(payload)
+
+    assert "mdt_live_saved_secret" not in output
+    assert seen_local_access == ["mdt_live_saved_secret"]
+    assert payload["status"] == "ok"
+    assert payload["authenticated"] is True
+    assert payload["auth_mode"] == "existing"
+    assert payload["auth_source"] == "saved config"
+    assert payload["saved_config"] is False
+    assert payload["local_access"] == {"status": "ready", "desktop": True}
+    assert "already active" in payload["action_hint"].lower()
+
+
+def test_setup_json_api_key_prompt_non_tty_is_idempotent_with_env_api_key(monkeypatch, tmp_path: Path, capsys):
+    from mdtero import cli
+
+    monkeypatch.setenv("MDTERO_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("MDTERO_API_KEY", "mdt_live_env_non_tty")
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(cli.Prompt, "ask", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("non-TTY setup should not prompt")))
+    seen_local_access: list[str] = []
+
+    def fake_ensure_local_access(cfg):
+        seen_local_access.append(str(cfg.effective_api_key))
+        return {"status": "not_applicable", "desktop": False}
+
+    monkeypatch.setattr(cli, "ensure_local_access", fake_ensure_local_access)
+
+    assert cli.cmd_setup(type("Args", (), {"api_key": API_KEY_PROMPT_SENTINEL, "json": True})()) == 0
+    output = capsys.readouterr().out
+    payload = json.loads(output)
+    assert_onboarding_payload_commands_parse(payload)
+
+    assert load_config().api_key is None
+    assert "mdt_live_env_non_tty" not in output
+    assert seen_local_access == ["mdt_live_env_non_tty"]
+    assert payload["status"] == "ok"
+    assert payload["authenticated"] is True
+    assert payload["auth_mode"] == "existing"
+    assert payload["auth_source"] == "MDTERO_API_KEY"
+    assert payload["saved_config"] is False
+    assert "already active" in payload["action_hint"].lower()
+
+
+def test_setup_json_api_key_prompt_non_tty_unauthenticated_gives_headless_guidance(monkeypatch, tmp_path: Path, capsys):
+    from mdtero import cli
+
+    monkeypatch.setenv("MDTERO_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.delenv("MDTERO_API_KEY", raising=False)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(cli.Prompt, "ask", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("non-TTY setup should not prompt")))
+
+    assert cli.cmd_setup(type("Args", (), {"api_key": API_KEY_PROMPT_SENTINEL, "json": True})()) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert_onboarding_payload_commands_parse(payload)
+
+    assert payload["status"] == "failed"
+    assert payload["reason_code"] == "api_key_prompt_requires_tty"
+    assert "MDTERO_API_KEY=<key> mdtero setup --json" in payload["action_hint"]
+    assert "interactive terminal" in payload["action_hint"].lower()
+    assert "mdtero login" in payload["action_hint"]
+    assert "For headless/API-key auth use `mdtero setup --api-key --json`" not in payload["action_hint"]
+    assert "mdtero setup --api-key --json" not in payload["next_commands"]
+    assert "MDTERO_API_KEY=<key> mdtero setup --json" in payload["next_commands"]
 
 
 def test_setup_rejects_blank_prompted_api_key_without_academic_prompt(monkeypatch, tmp_path: Path, capsys):

@@ -135,7 +135,6 @@ def build_academic_onboarding_summary(cfg: MdteroConfig, *, path: Path, saved: b
         "doaj_api_key": bool((cfg.academic.doaj_api_key or "").strip()),
         "ieee_api_key": bool((cfg.academic.ieee_api_key or "").strip()),
         "acm_api_key": bool((cfg.academic.acm_api_key or "").strip()),
-        "enable_scihub": bool(getattr(cfg.academic, "enable_scihub", False)),
     }
     return {
         "status": "saved" if saved else "current",
@@ -148,7 +147,7 @@ def build_academic_onboarding_summary(cfg: MdteroConfig, *, path: Path, saved: b
                 "Discovery tries local OpenAlex first and falls back to the server OpenAlex route when "
                 "local access or anonymous quota is unavailable. Use `--sources free_core` (or a comma list) "
                 "for broader local fan-out; use `--source local` or `--source server` to force one path. "
-                "Optional keys raise local quotas; Sci-Hub download is opt-in and disabled by default."
+                "Optional keys raise local quotas."
             ),
         },
         "application_links": {
@@ -248,8 +247,7 @@ def build_onboarding_checklist(
                 "Defaults to local OpenAlex with automatic server fallback (`--sources openalex`). Pass "
                 "`--sources free_core` for broader local recall. Use space-bar multi-select in interactive "
                 "discovery, or `--add --select 1,3 --json` for agent-safe project intake. Pass `--source local` "
-                "or `--source server` to force one path. "
-                "Sci-Hub is never used for search."
+                "or `--source server` to force one path."
             ),
         },
         {

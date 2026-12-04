@@ -34,7 +34,7 @@ from . import (
 
 ProviderFn = Callable[..., dict[str, Any]]
 
-# Search providers absorbed from paper-search-mcp. Sci-Hub is download-only and never listed here.
+# Search providers absorbed from paper-search-mcp.
 PROVIDER_SEARCHERS: dict[str, ProviderFn] = {
     "openalex": openalex.search,
     "semantic_scholar": semantic_scholar.search,
@@ -158,9 +158,6 @@ def resolve_provider_names(
     seen: set[str] = set()
     for token in tokens:
         name = PROVIDER_ALIASES.get(token, token)
-        if name == "scihub" or name == "sci_hub":
-            # Sci-Hub is download-only; ignore in search source lists.
-            continue
         if name not in PROVIDER_SEARCHERS or name in seen:
             continue
         if entity == "trial" and name not in TRIAL_ONLY_PROVIDERS:
@@ -264,13 +261,6 @@ def provider_capability_matrix() -> list[dict[str, Any]]:
         },
         {"provider": "ieee", "search": True, "needs_key": True, "notes": "Disabled without IEEE API key"},
         {"provider": "acm", "search": True, "needs_key": True, "notes": "Disabled without ACM API key"},
-        {
-            "provider": "scihub",
-            "search": False,
-            "download": True,
-            "default_enabled": False,
-            "notes": "Optional download fallback only; never used in discover search",
-        },
         {
             "provider": "clinicaltrials",
             "search": True,

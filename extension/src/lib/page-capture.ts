@@ -186,7 +186,16 @@ const CHALLENGE_MARKERS = [
   "verify you are human",
   "checking if the site connection is secure",
   "enable javascript and cookies to continue",
-  "pardon the interruption"
+  "pardon the interruption",
+  "滑块"
+];
+
+const PAYWALL_OR_TRIAL_MARKERS = [
+  "your institution does not have access",
+  "purchase a subscription to gain access",
+  "试读",
+  "仅支持试读",
+  "购买全文"
 ];
 
 const LOGIN_MARKERS = [
@@ -198,8 +207,9 @@ const LOGIN_MARKERS = [
   "login via your institution",
   "institutional login",
   "institutional sign in",
-  "your institution does not have access",
-  "purchase a subscription to gain access"
+  ...PAYWALL_OR_TRIAL_MARKERS,
+  "请登录",
+  "机构登录"
 ];
 
 const PDF_SHELL_MARKERS = [
@@ -224,8 +234,6 @@ const METADATA_MARKERS = [
 ];
 
 const BODY_MARKERS = [
-  "<main",
-  "<article",
   "article-section__content",
   "article__body",
   "article-body",
@@ -237,12 +245,18 @@ const BODY_MARKERS = [
   "main-content__body",
   "c-article-body",
   "c-article-section",
-  "article-section",
   "references-list",
   "reference-section",
-  "references",
-  "ltx_document",
-  "ltx_abstract"
+  "ltx_document"
+];
+
+const MIN_ARTICLE_BODY_TEXT_CHARS = 1500;
+
+const ABSTRACT_ONLY_URL_MARKERS = [
+  "arxiv.org/abs/",
+  "/doi/abs/",
+  "/science/article/abs/pii/",
+  "cnki.net/kcms2/article/abstract"
 ];
 
 const ARTICLE_XML_MARKERS = [
@@ -288,13 +302,163 @@ const VOID_HTML_TAGS = new Set([
   "wbr"
 ]);
 
+const CHROME_BLOCK_TAGS = new Set(["nav", "header", "footer", "aside"]);
+const ABSTRACT_ATTR_PATTERN = /(?:^|[\s_-])(?:abstract|abstracts|ltx_abstract|hlfld-abstract|abstractsection|abstract-group|abstract-section|article-abstract)(?:$|[\s_-])/i;
+
+function isAbstractMarker(tagName: string, attrs: ParsedAttr[]): boolean {
+  if (tagName === "abstract") {
+    return true;
+  }
+  const idAndClass = `${getAttr(attrs, "id")} ${getAttr(attrs, "class")}`.trim();
+  if (!idAndClass) {
+    return false;
+  }
+  if ((tagName === "html" || tagName === "body" || tagName === "main") && !/\bltx_abstract\b/i.test(idAndClass)) {
+    return false;
+  }
+  return ABSTRACT_ATTR_PATTERN.test(idAndClass);
+}
+
+function stripHtmlBlocks(html: string, options: { excludeAbstract: boolean }): string {
+  const source = String(html || "");
+  if (!source.trim()) {
+    return "";
+  }
+  if (typeof DOMParser !== "undefined") {
+    const doc = new DOMParser().parseFromString(source, "text/html");
+    const root = doc.documentElement;
+    if (!root) {
+      return "";
+    }
+    const selector = options.excludeAbstract
+      ? "head, script, style, noscript, svg, template, nav, header, footer, aside, abstract"
+      : "head, script, style, noscript, svg, template, nav, header, footer, aside";
+    for (const node of Array.from(root.querySelectorAll(selector))) {
+      node.remove();
+    }
+    if (options.excludeAbstract) {
+      for (const node of Array.from(root.querySelectorAll("*"))) {
+        if (!node.isConnected) {
+          continue;
+        }
+        const tag = node.tagName.toLowerCase();
+        if (tag === "html" || tag === "body" || tag === "main") {
+          continue;
+        }
+        const idAndClass = `${node.getAttribute("id") || ""} ${node.getAttribute("class") || ""}`.trim();
+        if (idAndClass && ABSTRACT_ATTR_PATTERN.test(idAndClass)) {
+          node.remove();
+        }
+      }
+    }
+    return root.innerHTML;
+  }
+
+  const preStripped = source
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(head|script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi, " ");
+  const out: string[] = [];
+  let pos = 0;
+  let skipTag: string | null = null;
+  let skipDepth = 0;
+
+  while (pos < preStripped.length) {
+    const lt = preStripped.indexOf("<", pos);
+    if (lt === -1) {
+      if (!skipTag) {
+        out.push(preStripped.slice(pos));
+      }
+      break;
+    }
+    if (lt > pos && !skipTag) {
+      out.push(preStripped.slice(pos, lt));
+    }
+    const gt = findTagEnd(preStripped, lt + 1);
+    if (gt === -1) {
+      if (!skipTag) {
+        out.push(preStripped.slice(lt));
+      }
+      break;
+    }
+    const rawTag = preStripped.slice(lt + 1, gt).trim();
+    if (!rawTag || rawTag.startsWith("!") || rawTag.startsWith("?")) {
+      pos = gt + 1;
+      continue;
+    }
+    if (rawTag.startsWith("/")) {
+      const closeName = rawTag.slice(1).trim().split(/\s+/)[0]?.toLowerCase() || "";
+      if (skipTag && closeName === skipTag) {
+        skipDepth -= 1;
+        if (skipDepth <= 0) {
+          skipTag = null;
+          skipDepth = 0;
+        }
+      } else if (!skipTag) {
+        out.push(preStripped.slice(lt, gt + 1));
+      }
+      pos = gt + 1;
+      continue;
+    }
+
+    const rawSelfClosing = rawTag.endsWith("/");
+    const withoutSlash = rawSelfClosing ? rawTag.slice(0, -1).trim() : rawTag;
+    const spaceIdx = withoutSlash.search(/\s/);
+    const tagName = (spaceIdx === -1 ? withoutSlash : withoutSlash.slice(0, spaceIdx)).toLowerCase();
+    const attrsText = spaceIdx === -1 ? "" : withoutSlash.slice(spaceIdx + 1);
+    const { attrs, selfClosing: attrsSelfClosing } = parseTagAttributes(attrsText);
+    const isVoid = rawSelfClosing || attrsSelfClosing || VOID_HTML_TAGS.has(tagName);
+
+    if (skipTag) {
+      if (!isVoid && tagName === skipTag) {
+        skipDepth += 1;
+      }
+      pos = gt + 1;
+      continue;
+    }
+
+    const shouldStrip =
+      CHROME_BLOCK_TAGS.has(tagName) ||
+      (options.excludeAbstract && isAbstractMarker(tagName, attrs));
+    if (shouldStrip) {
+      if (!isVoid) {
+        skipTag = tagName;
+        skipDepth = 1;
+      }
+      pos = gt + 1;
+      continue;
+    }
+
+    out.push(preStripped.slice(lt, gt + 1));
+    pos = gt + 1;
+  }
+
+  return out.join("");
+}
+
+export function extractBodyScopedText(html: string): string {
+  const bodyHtml = stripHtmlBlocks(html, { excludeAbstract: true });
+  const text = bodyHtml
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, "\"")
+    .replace(/&#39;/gi, "'");
+  return text.replace(/\s+/g, " ").trim();
+}
+
 function hasAnyMarker(text: string, markers: string[]): boolean {
   return markers.some((marker) => text.includes(marker));
 }
 
 function hasArticleSignalsInHtml(html: string): boolean {
   const lowered = String(html || "").toLowerCase();
-  return hasAnyMarker(lowered, METADATA_MARKERS) && hasAnyMarker(lowered, BODY_MARKERS);
+  return (
+    hasAnyMarker(lowered, METADATA_MARKERS) &&
+    hasAnyMarker(lowered, BODY_MARKERS) &&
+    extractBodyScopedText(html).length >= MIN_ARTICLE_BODY_TEXT_CHARS
+  );
 }
 
 function hasUnambiguousPdfEmbedShell(html: string, contentType?: string): boolean {
@@ -312,17 +476,26 @@ export function classifyAccessShell(
   html: string,
   options?: { hasArticleSignals?: boolean }
 ): "challenge" | "login" | null {
-  const lowered = String(html || "").toLowerCase();
+  const raw = String(html || "");
+  const lowered = raw.toLowerCase();
   if (CHALLENGE_MARKERS.some((marker) => lowered.includes(marker))) {
     return "challenge";
   }
-  const hasArticleSignals = options?.hasArticleSignals ?? hasArticleSignalsInHtml(html);
-  if (hasArticleSignals) {
-    return null;
+  if (PAYWALL_OR_TRIAL_MARKERS.some((marker) => lowered.includes(marker))) {
+    return "login";
   }
+  const nonChromeLowered = stripHtmlBlocks(raw, { excludeAbstract: false }).toLowerCase();
   if (
-    LOGIN_MARKERS.some((marker) => lowered.includes(marker)) ||
-    (lowered.includes("password") && lowered.includes("sign in"))
+    LOGIN_MARKERS.some((marker) => nonChromeLowered.includes(marker)) ||
+    (nonChromeLowered.includes("password") && nonChromeLowered.includes("sign in"))
+  ) {
+    return "login";
+  }
+  const hasArticleSignals = options?.hasArticleSignals ?? hasArticleSignalsInHtml(raw);
+  if (
+    !hasArticleSignals &&
+    (LOGIN_MARKERS.some((marker) => lowered.includes(marker)) ||
+      (lowered.includes("password") && lowered.includes("sign in")))
   ) {
     return "login";
   }
@@ -714,7 +887,9 @@ export function buildPageCaptureResult(input: PageCaptureInput): PageCaptureResu
   const lowered = sanitizedHtml.toLowerCase();
   const rawLowered = html.toLowerCase();
   const hasMetadataSignals = hasAnyMarker(lowered, METADATA_MARKERS);
-  const hasBodySignals = hasAnyMarker(lowered, BODY_MARKERS);
+  const hasBodyMarkerSignals = hasAnyMarker(lowered, BODY_MARKERS);
+  const hasSufficientBodyText = extractBodyScopedText(sanitizedHtml).length >= MIN_ARTICLE_BODY_TEXT_CHARS;
+  const hasBodySignals = hasBodyMarkerSignals && hasSufficientBodyText;
   const hasArticleSignals = hasMetadataSignals && hasBodySignals;
 
   const accessShell = classifyAccessShell(`${input.title}\n${html}`, { hasArticleSignals });
@@ -734,15 +909,18 @@ export function buildPageCaptureResult(input: PageCaptureInput): PageCaptureResu
   }
 
   const normalizedUrl = String(input.url || "").toLowerCase();
-  if (normalizedUrl.includes("arxiv.org/abs/")) {
+  if (ABSTRACT_ONLY_URL_MARKERS.some((marker) => normalizedUrl.includes(marker))) {
+    const failureMessage = normalizedUrl.includes("arxiv.org/abs/")
+      ? "arXiv abstract pages do not contain the full text. Open the /html/ page instead, then retry capture."
+      : "Abstract or landing-only article pages do not contain the full text. Open the full-text or PDF view in this browser session, or upload the PDF/XML/EPUB.";
     return {
       ok: false,
       failureCode: "article_body_missing",
-      failureMessage: "arXiv abstract pages do not contain the full text. Open the /html/ page instead, then retry capture.",
+      failureMessage,
       failureContext: {
         sourceUrl: input.url,
         title: input.title,
-        hasMetadataSignals: true,
+        hasMetadataSignals,
         hasBodySignals: false,
         isPdfEmbedShell: false
       }
