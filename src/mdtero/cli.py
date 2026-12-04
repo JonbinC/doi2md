@@ -150,10 +150,6 @@ def build_parser() -> argparse.ArgumentParser:
     login.add_argument("--timeout", type=float, default=180.0, help="Seconds to wait for the browser login callback.")
     login.add_argument("--json", action="store_true", help="Print a secret-safe machine-readable login summary.")
 
-    from .connect.cli import register_connect_parser
-
-    register_connect_parser(sub)
-
     smoke = _cmd(sub, "smoke", "Run a deploy-ready CLI smoke test against Mdtero APIs.", cmd_smoke)
     smoke.add_argument("--api-base", help="Override the Mdtero API base URL for this smoke run.")
     smoke.add_argument("--workdir", type=Path, help="Project directory for smoke state and downloads. Defaults to a temporary directory.")
@@ -625,8 +621,6 @@ def build_parser() -> argparse.ArgumentParser:
     agent_uninstall.add_argument("--root", type=Path)
     agent_uninstall.add_argument("--dry-run", action="store_true")
     agent_uninstall.add_argument("--json", action="store_true")
-
-    _cmd(sub, "tui", "Open the Textual dashboard.", cmd_tui)
     return parser
 
 
@@ -5106,13 +5100,6 @@ def cmd_agent_uninstall(_args: argparse.Namespace) -> int:
     for result in results:
         table.add_row(result.label, result.action, result.path)
     Console().print(table)
-    return 0
-
-
-def cmd_tui(_args: argparse.Namespace) -> int:
-    from .tui import MdteroTui
-
-    MdteroTui().run()
     return 0
 
 

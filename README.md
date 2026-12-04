@@ -10,11 +10,7 @@ Mdtero turns papers into reusable Markdown packages for reading, translation, pr
 
 Parse a DOI or URL in one command, download structured Markdown (with a `quality_label` so you know when not to cite thin results), then optionally `translate` for bilingual reading.
 
-Python/uv CLI, TUI, browser extension, and agent skill bundle are maintained as the public client surfaces.
-
-## Mdtero Connect desktop preview
-
-Download the unsigned [macOS Apple Silicon / Intel and Windows x64 preview builds](https://github.com/JonbinC/doi2md/releases/tag/connect-v0.1.0-preview.1). Verify the release checksums and read the install warnings before use. Linux has no native installer; its basic CLI/browser setup is documented in the [Linux client guide](https://github.com/JonbinC/doi2md/blob/main/connect/native/DEBUGGING.md#linux-basic-client). Per-computer installation and account acceptance are still pending.
+Python/uv CLI, browser extension, Campus Relay, and agent skill bundle are maintained as the public client surfaces. Desktop and full-text reading workflows live in the [Mdtero web workspace](https://mdtero.com) paired with the browser extension.
 
 **Languages:** English | [简体中文](./README_CN.md)
 
@@ -139,7 +135,7 @@ The CLI, extension, dashboard, and MCP briefing expose this contract: `/api/v1/r
 
 ## Repo Map
 
-This public repository owns the Python CLI/TUI package, browser extension, campus Relay client, and public install/skill surfaces. The website/dashboard and private backend live in separate repositories.
+This public repository owns the Python CLI package, browser extension, campus Relay client, and public install/skill surfaces. The website/dashboard and private backend live in separate repositories.
 
 ## Documentation
 
@@ -150,7 +146,7 @@ This public repository owns the Python CLI/TUI package, browser extension, campu
 ## Development
 
 ```bash
-uv run --with pytest --with rich --with textual --with httpx --with requests --with curl_cffi --with pyzotero --with fastmcp pytest tests_py -q
+uv run --with pytest --with rich --with httpx --with requests --with curl_cffi --with pyzotero --with fastmcp pytest tests_py -q
 npm --prefix extension test
 npm --prefix extension run build
 ```

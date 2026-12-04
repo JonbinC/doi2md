@@ -149,7 +149,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           overwrite_files: false
           body: |
-            Public Python CLI/TUI v${{ needs.resolve.outputs.version }}.
+            Public Python CLI v${{ needs.resolve.outputs.version }}.
 
             Install:
             - `uv tool install --upgrade mdtero`

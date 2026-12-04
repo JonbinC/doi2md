@@ -10,11 +10,9 @@ Mdtero 把论文转换为可复用的 Markdown 研究包，用于阅读、翻译
 
 一条命令解析 DOI 或 URL，下载结构化 Markdown（带 `quality_label`，低质量结果会用 `.low_quality.md` 后缀提示），再按需 `translate` 做双语阅读。
 
+本仓库维护 Python/uv CLI、浏览器扩展、Campus Relay 与 Agent Skill 公开客户端；网页端文献工作台与全文阅读请直接访问 [Mdtero 网页工作台](https://mdtero.com) 并搭配浏览器扩展使用。
+
 **语言：** [English](./README.md) | 简体中文
-
-## Mdtero Connect 桌面调试版
-
-下载 [macOS Apple Silicon / Intel 和 Windows x64 调试包](https://github.com/JonbinC/doi2md/releases/tag/connect-v0.1.0-preview.1)。安装前请核对发布包内的校验和并阅读系统提示。Linux 暂无原生安装包，可查看 [基础 CLI/浏览器客户端说明](https://github.com/JonbinC/doi2md/blob/main/connect/native/DEBUGGING.md#linux-basic-client)。各系统的真人安装与登录验收仍待完成。
 
 ## 云端 MCP（ChatGPT / Claude / Cursor）
 
@@ -135,7 +133,7 @@ Mdtero Account 是 Mdtero API key、额度、计费、历史和安装提示词�
 ## 开发
 
 ```bash
-uv run --with pytest --with rich --with textual --with httpx --with requests --with curl_cffi --with pyzotero --with fastmcp pytest tests_py -q
+uv run --with pytest --with rich --with httpx --with requests --with curl_cffi --with pyzotero --with fastmcp pytest tests_py -q
 npm --prefix extension test
 npm --prefix extension run build
 ```
